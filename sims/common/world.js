@@ -1,0 +1,141 @@
+// A small deterministic ball world shared by bocce and croquet: balls that fly, land, roll and collide on a lawn.
+// Fixed time step, no randomness: the same stroke always gives the same result (so a match can be replayed or synced).
+//
+// Frame: x across, z along the court, y up. A ball's y is its height above the turf under it (0 = rolling).
+// The lawn may be graded: height(x, z) returns { h, gx, gz } (height and slope); a rolling ball is pulled downhill.
+
+export const G = 9.81;
+
+/** @typedef {{id:number|string,x:number,z:number,y:number,vx:number,vz:number,vy:number,r:number,m:number,air:boolean,moving:boolean,live:boolean}} Ball */
+
+export class World {
+  /**
+   * @param {object} o
+   * @param {number} o.decel            rolling deceleration on the grass, m/s^2
+   * @param {number} [o.dt]             time step, s
+   * @param {(x:number,z:number)=>{h:number,gx:number,gz:number}} [o.height]
+   * @param {{x0:number,x1:number,z0:number,z1:number,e:number}|null} [o.walls]   solid boards round the court
+   * @param {{id:string,x:number,z:number,r:number,e:number,h?:number}[]} [o.posts] upright wires and stakes
+   * @param {{id:string,x:number,z:number,nx:number,nz:number,half:number}[]} [o.gates] lines a ball can run through
+   * @param {number} [o.restitution]    ball on ball
+   * @param {number} [o.bounce]         share of vertical speed kept at a landing
+   */
+  constructor(o) {
+    this.decel = o.decel; this.dt = o.dt || 1 / 240;
+    this.height = o.height || (() => FLAT);
+    this.walls = o.walls || null; this.posts = o.posts || []; this.gates = o.gates || [];
+    this.restitution = o.restitution ?? 0.9; this.bounce = o.bounce ?? 0.3;
+    /** @type {Ball[]} */ this.balls = [];
+    /** @type {object[]} */ this.events = [];
+    this.time = 0;
+  }
+  /** @returns {Ball} */
+  add(id, x, z, r, m = 1) {
+    const b = { id, x, z, y: 0, vx: 0, vz: 0, vy: 0, r, m, air: false, moving: false, live: true };
+    this.balls.push(b); return b;
+  }
+  get(id) { return this.balls.find(b => b.id === id); }
+  get moving() { return this.balls.some(b => b.live && (b.moving || b.air)); }
+  /** Send a ball rolling along the turf. */
+  strike(b, vx, vz) { b.vx = vx; b.vz = vz; b.vy = 0; b.air = false; b.moving = true; }
+  /** Send a ball through the air from height y. */
+  launch(b, x, z, y, vx, vy, vz) { b.x = x; b.z = z; b.y = y; b.vx = vx; b.vy = vy; b.vz = vz; b.air = true; b.moving = true; }
+
+  step() {
+    const dt = this.dt, ev = this.events;
+    for (const b of this.balls) {
+      if (!b.live || !(b.moving || b.air)) continue;
+      const px = b.x, pz = b.z;
+      if (b.air) {
+        b.vy -= G * dt; b.x += b.vx * dt; b.z += b.vz * dt; b.y += b.vy * dt;
+        if (b.y <= 0 && b.vy < 0) {
+          const vh = Math.hypot(b.vx, b.vz), a = Math.atan2(-b.vy, vh), keep = 1 - 0.5 * Math.sin(a) ** 2;
+          b.y = 0; b.vx *= keep; b.vz *= keep; b.vy = -this.bounce * b.vy;
+          ev.push({ type: 'land', ball: b.id, t: this.time, x: b.x, z: b.z });
+          if (b.vy < 0.7) { b.vy = 0; b.air = false; }
+        }
+      } else {
+        const g = this.height(b.x, b.z), ax = -G * g.gx, az = -G * g.gz, v = Math.hypot(b.vx, b.vz), slope = Math.hypot(ax, az);
+        if (v < 0.02) {
+          if (slope <= this.decel * 0.9) { b.vx = b.vz = 0; b.moving = false; continue; }
+          const k = (slope - this.decel) > 0 ? (slope - this.decel) / slope : 0.02; // creeps downhill only where the grade beats the grass
+          b.vx += ax * k * dt; b.vz += az * k * dt;
+        } else {
+          const nvx = b.vx + (ax - this.decel * b.vx / v) * dt, nvz = b.vz + (az - this.decel * b.vz / v) * dt;
+          if (nvx * b.vx + nvz * b.vz <= 0 && slope <= this.decel * 0.9) { b.vx = b.vz = 0; b.moving = false; continue; }
+          b.vx = nvx; b.vz = nvz;
+        }
+        b.x += b.vx * dt; b.z += b.vz * dt;
+      }
+      // gates: the centre of a rolling ball crossing the line between a wicket's wires
+      if (!b.air) for (const gt of this.gates) {
+        const d0 = (px - gt.x) * gt.nx + (pz - gt.z) * gt.nz, d1 = (b.x - gt.x) * gt.nx + (b.z - gt.z) * gt.nz;
+        if ((d0 < 0) === (d1 < 0)) continue;
+        const u = d0 / (d0 - d1), cx = px + (b.x - px) * u, cz = pz + (b.z - pz) * u;
+        const lat = (cx - gt.x) * gt.nz - (cz - gt.z) * gt.nx;
+        if (Math.abs(lat) < gt.half) ev.push({ type: 'gate', ball: b.id, gate: gt.id, dir: d1 > 0 ? 1 : -1, t: this.time });
+      }
+      // wires and stakes
+      for (const p of this.posts) {
+        if (p.h != null && b.y > p.h) continue;
+        const dx = b.x - p.x, dz = b.z - p.z, d = Math.hypot(dx, dz), min = b.r + p.r;
+        if (d >= min || d === 0) continue;
+        const nx = dx / d, nz = dz / d, vn = b.vx * nx + b.vz * nz;
+        b.x = p.x + nx * min; b.z = p.z + nz * min;
+        if (vn < 0) { b.vx -= (1 + p.e) * vn * nx; b.vz -= (1 + p.e) * vn * nz; ev.push({ type: 'post', ball: b.id, post: p.id, speed: -vn, t: this.time }); }
+      }
+      // boards
+      const w = this.walls;
+      if (w) {
+        if (b.x - b.r < w.x0 && b.vx < 0) { b.x = w.x0 + b.r; b.vx *= -w.e; b.vz *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'x0', t: this.time }); }
+        if (b.x + b.r > w.x1 && b.vx > 0) { b.x = w.x1 - b.r; b.vx *= -w.e; b.vz *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'x1', t: this.time }); }
+        if (b.z - b.r < w.z0 && b.vz < 0) { b.z = w.z0 + b.r; b.vz *= -w.e; b.vx *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'z0', t: this.time }); }
+        if (b.z + b.r > w.z1 && b.vz > 0) { b.z = w.z1 - b.r; b.vz *= -w.e; b.vx *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'z1', t: this.time }); }
+      }
+    }
+    // ball on ball
+    const n = this.balls.length;
+    for (let i = 0; i < n; i++) {
+      const a = this.balls[i]; if (!a.live) continue;
+      for (let k = i + 1; k < n; k++) {
+        const b = this.balls[k]; if (!b.live) continue;
+        if (!(a.moving || a.air || b.moving || b.air)) continue;
+        const dx = b.x - a.x, dz = b.z - a.z, dy = (b.y + b.r) - (a.y + a.r), min = a.r + b.r;
+        const d2 = dx * dx + dy * dy + dz * dz; if (d2 >= min * min || d2 === 0) continue;
+        const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, nz = dz / d;
+        const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+        const ia = 1 / a.m, ib = 1 / b.m, push = (min - d) / (ia + ib);
+        a.x -= nx * push * ia; a.z -= nz * push * ia; b.x += nx * push * ib; b.z += nz * push * ib;
+        if (vn < 0) {
+          const J = -(1 + this.restitution) * vn / (ia + ib);
+          a.vx -= J * ia * nx; a.vz -= J * ia * nz; b.vx += J * ib * nx; b.vz += J * ib * nz;
+          if (a.air) a.vy -= J * ia * ny; if (b.air) b.vy += J * ib * ny;
+          a.moving = b.moving = true;
+          ev.push({ type: 'hit', a: a.id, b: b.id, speed: -vn, t: this.time });
+        }
+      }
+    }
+    this.time += dt;
+  }
+  /** Step until every ball is at rest (or maxT seconds pass, when whatever still creeps is stopped). Returns the events. */
+  settle(maxT = 30) {
+    const end = this.time + maxT;
+    while (this.moving && this.time < end) this.step();
+    this.halt();
+    return this.events;
+  }
+  halt() { for (const b of this.balls) { b.vx = b.vz = b.vy = 0; b.moving = false; if (b.air) { b.air = false; b.y = 0; } } }
+}
+const FLAT = { h: 0, gx: 0, gz: 0 };
+
+/** Wicket runs worth counting: a ball that crosses and rolls back out through the same wicket has not run it. */
+export function netGateRuns(events) {
+  const out = [];
+  for (const e of events) {
+    if (e.type !== 'gate') { out.push(e); continue; }
+    let k = out.length - 1;
+    while (k >= 0 && !(out[k].type === 'gate' && out[k].ball === e.ball && out[k].gate === e.gate)) k--;
+    if (k >= 0 && out[k].dir === -e.dir) out.splice(k, 1); else out.push(e);
+  }
+  return out;
+}
