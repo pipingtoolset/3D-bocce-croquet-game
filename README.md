@@ -1,7 +1,7 @@
 # Sportifacts 3D: backyard bocce and croquet
 
 Two full lawn games in 3D, built for a phone held in one hand and passed between up to four players.
-Live at https://sportifacts.netlify.app/
+Live at https://3d-bocce-croquet-game.netlify.app/
 
 Created by **Matthew Norris**. Contributors: **Coop Da Scoop**, **MegaWattMatt**.
 
@@ -41,8 +41,8 @@ Local preview: serve the folder with any static server (for example `python -m h
 
 ## Release
 
-Pushing to `main` on `pipingtoolset/3D-bocce-croquet-game` runs CI and then the Deploy workflow, which publishes `dist` to the Netlify
-project `sportifacts`. The workflow needs two repository secrets, `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`; without them it skips the
+Pushing to `main` on `pipingtoolset/3d-bocce-croquet-game` runs CI and then the Deploy workflow, which publishes `dist` to the Netlify
+project `3d-bocce-croquet-game`. The workflow needs two repository secrets, `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`; without them it skips the
 deploy step with a notice. By hand:
 
 ```powershell
