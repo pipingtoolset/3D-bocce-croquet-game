@@ -82,7 +82,25 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     cam.pos.set(cx, 2.3, p.z - d * 4.2); cam.tgt.set(p.x, 0.05, p.z);
     if (camMode === 'high') { cam.pos.set(p.x, 7.5, p.z - d * 2.2); }
     // low: the head sits in the bottom third of the screen, below the summary card. Look past it, from a step higher.
-    if (low) { cam.pos.set(cx * 0.7, 4.2, p.z - d * 6.5); cam.tgt.set(p.x * 0.7, 0, p.z + d * 3.8); }
+    if (low) headView(p);
+  }
+  /**
+   * The end-of-frame view: the pallino and every ball still in play, low on the screen, below the summary card
+   * (portrait: the card covers the top ~60%; wide: it sits in the middle). Searches a small grid of camera distances and
+   * look-ahead points for the closest one that keeps the whole head inside that band; falls back to the plain view past the pallino.
+   */
+  function headView(p) {
+    const d = dirNow(), pts = [p, ...balls.filter(b => !b.body.out).map(b => b.body)];
+    const along = pts.map(q => q.z * d), near = Math.min(...along) * d, far = Math.max(...along) * d, xm = pts.reduce((a, q) => a + q.x, 0) / pts.length;
+    const c = /** @type {THREE.PerspectiveCamera} */ (stage.camera.clone()), v = V3(), top = c.aspect < 0.8 ? -0.3 : -0.45, x = xm * 0.7;
+    for (let back = 4; back <= 16; back += 0.5) for (let lead = 1; lead <= 12; lead += 0.5) {
+      const cz = near - d * back; if (cz < -6 || cz > COURT.len + 6) continue;   // stay out of the yard behind either end
+      c.position.set(x, 2.6 + back * 0.25, cz); c.lookAt(x, 0, far + d * lead); c.updateMatrixWorld(true);
+      if (pts.every(q => { v.set(q.x, 0.05, q.z).project(c); return v.y <= top && v.y >= -0.94 && Math.abs(v.x) <= 0.94; })) {
+        cam.pos.copy(c.position); cam.tgt.set(x, 0, far + d * lead); return;
+      }
+    }
+    cam.pos.set(x, 4.2, near - d * 6.5); cam.tgt.set(x, 0, far + d * 3.8);
   }
   const glide = (dur = 0.9) => stage.goTo({ pos: cam.pos.toArray(), target: cam.tgt.toArray() }, { dur });
 
