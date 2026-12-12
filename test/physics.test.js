@@ -91,10 +91,10 @@ test('croquet: every target in the sequence can be made in order, ending on the 
     let b;
     if (t.type === 'wicket') {
       const k = C.WICKETS.find(q => q.id === t.gate);
-      b = w.add(0, k.x, k.z - t.dir * 0.5, C.R, C.MASS); w.strike(b, 0, t.dir * 1.5);
+      b = w.add(0, k.x, k.z - t.dir * 0.5, C.R, C.MASS); w.strike(b, 0, t.dir * 2);
     } else {
       const st = C.STAKES[t.post];
-      b = w.add(0, st.x, st.z - 0.6, C.R, C.MASS); w.strike(b, 0, 1.5);
+      b = w.add(0, st.x, st.z - 0.6, C.R, C.MASS); w.strike(b, 0, 2);
     }
     w.settle();
     const r = Ru.resolveStroke(s, net(w.events));

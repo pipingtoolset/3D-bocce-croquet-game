@@ -31,7 +31,7 @@ function joints(th, amp) {
 export function createCroquet({ stage, hud, players, onExit, net = null, court: courtId = '' }) {
   // the court: its surface sets the ball physics and the grade (course.js) and its yard the scene
   const court = cleanCourt('croquet', courtId), place = courtOf('croquet', court), turf = court === 'turf';
-  const { buildYard, MOOD, CAMERA_BOX, CANOPY = null, LAWN_LOOK = {} } = /** @type {any} */ (turf ? turfYard : backYard);
+  const { buildYard, MOOD, CAMERA_BOX, CANOPY = null, LAWN_LOOK = {}, LOOK_UP = 0 } = /** @type {any} */ (turf ? turfYard : backYard);
   const makeWorld = () => makeCourseWorld(court), reach = p => courseReach(p, court), height = heightOn(court);
   // how the lawn itself is drawn: grass colours, how far the skirt runs out and how far it drops to meet the yard
   const look = { a: '#6aa946', b: '#5e9c3d', stripes: 10, noise: 0.05, repeat: [4, 7], skirt: 5, drop: -0.35, rough: 0.95, line: 0xf6f6ee, ...LAWN_LOOK };
@@ -122,7 +122,8 @@ export function createCroquet({ stage, hud, players, onExit, net = null, court: 
     // never through the fence or into a house: the camera stays inside the yard
     const cx = clamp(b.x - u.x * back, CAMERA_BOX.x0, CAMERA_BOX.x1); let cz = clamp(b.z - u.z * back, CAMERA_BOX.z0, CAMERA_BOX.z1);
     if (CANOPY && cx > CANOPY.x && cz < CANOPY.z) cz = CANOPY.z;
-    return { pos: V3(cx, y + up, cz), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1, tz) };
+    // LOOK_UP (a yard may set it) lifts the low view's aim point so the sky and the yard beyond the lawn are in the picture
+    return { pos: V3(cx, y + up, cz), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1 + (high ? 0 : LOOK_UP), tz) };
   }
   const glide = (c, dur = 0.8) => stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { dur });
 

@@ -1,11 +1,12 @@
-// The croquet course: a nine-wicket double diamond on a graded lawn, laid out at half the 100 ft by 50 ft tournament size.
+// The croquet course: a nine-wicket double diamond, laid out at half the 100 ft by 50 ft tournament size. It comes with two
+// surfaces (SURFACES below): Coop's graded backyard in long grass, and the beach club's thin turf on a level concrete slab.
 // Frame: z runs up the lawn from the start stake to the turning stake; x across (the right-hand side going out is -x).
-import { World } from '../common/world.js';
+import { World, G, rollout } from '../common/world.js';
 import { ft } from '../../lib/units.js';
 
 export const LAWN = { half: ft(12.5), len: ft(50) };
 export const R = 0.046, MASS = 0.45;
-export const DECEL = 1.15;        // rolling deceleration on the lawn, m/s^2 (a modelling choice)
+export const DECEL = 1.8;         // rolling deceleration in the backyard's 2 in of grass, m/s^2 (a modelling choice)
 export const WICKET = { width: 0.2, height: 0.3, wire: 0.007 };
 export const STAKE_R = 0.019;
 export const MALLET_HEAD = ft(0.75);   // 9 inches
@@ -36,25 +37,42 @@ export function height(x, z) {
   return { h, gx, gz };
 }
 
-export function makeWorld() {
+const LEVEL = { h: 0, gx: 0, gz: 0 }, level = () => LEVEL;
+
+// ---- the surfaces ----
+// decel: rolling resistance, m/s^2. drag: extra rolling resistance for each m/s of speed, 1/s. slide: sliding friction,
+// m/s^2, for a ball just struck (it skids until it is down to 5/7 of its speed, then rolls; 0 = the grass grips at once).
+// height: the grade.
+export const SURFACES = {
+  // Coop's backyard, and Coop has not mowed in a while: about 2 in of grass. The blades hold the ball back hard, and the
+  // faster it goes the more of them it has to flatten (drag), so a full swing goes about 32 ft and the slopes matter less.
+  yard: { decel: DECEL, drag: 0.04, slide: 0, height },
+  // 1/8 in turf on poured concrete: dead level and quick. A struck ball skids on the short pile (0.3 g) before it grips,
+  // then rolls and rolls: a full swing would go about 71 ft, well off the end of the 50 ft lawn.
+  turf: { decel: 0.53, drag: 0, slide: 0.3 * G, height: level },
+};
+/** The surface for a court id (an id that is not a court plays as the backyard). */
+export const surfaceOf = court => (Object.hasOwn(SURFACES, court) ? SURFACES[court] : SURFACES.yard);
+/** The grade of a court: a function of (x, z) giving the height and slope there. */
+export const heightOn = court => surfaceOf(court).height;
+
+export function makeWorld(court = 'yard') {
+  const s = surfaceOf(court);
   const posts = [], gates = [];
   for (const w of WICKETS) {
     for (const s of [-1, 1]) posts.push({ id: `${w.id}:${s < 0 ? 'a' : 'b'}`, x: w.x + s * WICKET.width / 2, z: w.z, r: WICKET.wire, e: 0.45 });
     gates.push({ id: w.id, x: w.x, z: w.z, nx: 0, nz: 1, half: WICKET.width / 2 - WICKET.wire });
   }
   for (const id of ['start', 'turn']) posts.push({ id, x: STAKES[id].x, z: STAKES[id].z, r: STAKE_R, e: 0.4 });
-  return new World({ decel: DECEL, height, posts, gates, restitution: 0.86, dt: 1 / 300 });
+  return new World({ decel: s.decel, drag: s.drag, slide: s.slide, height: s.height, posts, gates, restitution: 0.86, dt: 1 / 300 });
 }
 /** Ball speed for a pull of 0..1. */
 export const speedFor = power => V_MAX * Math.pow(Math.min(1, Math.max(0, power)), 1.2);
-/** How far a ball rolls on level turf at that pull (for the aim line). */
-export const reach = power => speedFor(power) ** 2 / (2 * DECEL);
+/** How far a ball goes on the level at that pull on that court, skid and drag included (for the aim line). */
+export const reach = (power, court = 'yard') => rollout(speedFor(power), surfaceOf(court));
 /** Bring a ball that has left the lawn back to a mallet head inside the boundary. Returns true if it moved. */
 export function inBounds(b) {
   const mx = LAWN.half - MALLET_HEAD, x = Math.min(mx, Math.max(-mx, b.x)), z = Math.min(LAWN.len - MALLET_HEAD, Math.max(MALLET_HEAD, b.z));
   const moved = x !== b.x || z !== b.z; b.x = x; b.z = z; return moved;
 }
 export const outOfBounds = b => Math.abs(b.x) > LAWN.half || b.z < 0 || b.z > LAWN.len;
-
-/** STUB (replaced by the surface model): the grade of a court. */
-export const heightOn = () => height;
