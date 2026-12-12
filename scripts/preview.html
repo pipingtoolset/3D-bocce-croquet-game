@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Developer preview (not part of the site: the build does not copy it). Runs a real match with no HUD so a yard can be
+     looked at, or photographed by a headless browser. Serve the repository root and open, for example:
+       /scripts/preview.html?game=bocce&court=turf
+       /scripts/preview.html?game=croquet&court=turf&pos=-6,5,-8&tgt=0,0,8        (camera position and what it looks at)
+       ...&tick=3      run the match clock this many seconds first (the opening camera move finishes)
+       ...&players=4   how many players
+     When the picture is ready the page title becomes "ready" and window.__stage.renderer.info.render.calls is the draw-call count,
+     shown in the corner with the mesh count. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>loading</title>
+<link rel="stylesheet" href="../app.css">
+<style>html,body{margin:0;height:100%;background:#000}#stage{position:fixed;inset:0}#info{position:fixed;left:8px;bottom:8px;font:600 12px system-ui;color:#fff;background:rgba(0,0,0,.6);padding:4px 8px;z-index:9}</style>
+</head>
+<body>
+<div id="stage"></div><div id="info"></div>
+<script type="module">
+import { Stage } from '../lib/stage.js';
+import { createBocce } from '../sims/bocce/game.js';
+import { createCroquet } from '../sims/croquet/game.js';
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? q.get(k).split(',').map(Number) : d);
+const nothing = () => {}, hud = new Proxy({}, { get: (_, k) => (k === 'drag' || k === 'swing' ? () => nothing : nothing) });
+const stage = new Stage(document.getElementById('stage'), { preserve: true });
+const n = Number(q.get('players')) || 2, looks = ['brad', 'polo', 'jbock', 'haus'];
+const players = Array.from({ length: n }, (_, i) => ({ name: ['Brad', 'Matt', 'Josh K', 'Boehmer'][i], look: looks[i] }));
+const make = q.get('game') === 'croquet' ? createCroquet : createBocce;
+const game = make({ stage, hud, players, net: null, onExit: nothing, court: q.get('court') || '' });
+window.__game = game; window.__stage = stage;
+game.tick(Number(q.get('tick')) || 2.5);
+const pos = num('pos', null), tgt = num('tgt', null);
+if (pos && tgt) stage.goTo({ pos, target: tgt }, { instant: true });
+stage.resize(); stage.draw(); stage.draw();
+let meshes = 0; stage.scene.traverse(o => { if (o.isMesh || o.isLine || o.isSprite) meshes++; });
+document.getElementById('info').textContent = `${q.get('game') || 'bocce'} / ${game.court} · ${stage.renderer.info.render.calls} draw calls · ${meshes} meshes`;
+if (q.has('pos')) stage.onFrame(() => { stage.goTo({ pos, target: tgt }, { instant: true }); });
+document.title = 'ready';
+</script>
+</body>
+</html>

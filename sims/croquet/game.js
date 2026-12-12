@@ -7,8 +7,10 @@ import { ftIn, mph } from '../../lib/units.js';
 import { netGateRuns } from '../common/world.js';
 import { AimLine, ballMesh, stand, malletMesh, aimMallet, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
-import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, SEQ, START, COLORS, MALLET_HEAD, height, makeWorld, speedFor, reach, inBounds, outOfBounds } from './course.js';
-import { buildYard, MOOD, CAMERA_BOX, CANOPY } from './scene.js';
+import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, SEQ, START, COLORS, MALLET_HEAD, heightOn, makeWorld as makeCourseWorld, speedFor, reach as courseReach, inBounds, outOfBounds } from './course.js';
+import * as backYard from './scene.js';
+import * as turfYard from './scene-turf.js';
+import { cleanCourt, courtOf } from '../common/courts.js';
 
 // the stroke: a centre-stance pendulum. The mallet swings about a point just above the hands.
 const ZB = 0.3, PY = 1.08, RT = PY - R, HEAD_HALF = 0.115, ZC = ZB - R - HEAD_HALF, TOP_DEG = 38, REACH = 0.82;
@@ -26,7 +28,13 @@ function joints(th, amp) {
 /**
  * net: null to play on this device, or { mine: [seat, ...], send(event) } when the other players are on their own phones.
  */
-export function createCroquet({ stage, hud, players, onExit, net = null }) {
+export function createCroquet({ stage, hud, players, onExit, net = null, court: courtId = '' }) {
+  // the court: its surface sets the ball physics and the grade (course.js) and its yard the scene
+  const court = cleanCourt('croquet', courtId), place = courtOf('croquet', court), turf = court === 'turf';
+  const { buildYard, MOOD, CAMERA_BOX, CANOPY = null, LAWN_LOOK = {} } = /** @type {any} */ (turf ? turfYard : backYard);
+  const makeWorld = () => makeCourseWorld(court), reach = p => courseReach(p, court), height = heightOn(court);
+  // how the lawn itself is drawn: grass colours, how far the skirt runs out and how far it drops to meet the yard
+  const look = { a: '#6aa946', b: '#5e9c3d', stripes: 10, noise: 0.05, repeat: [4, 7], skirt: 5, drop: -0.35, rough: 0.95, line: 0xf6f6ee, ...LAWN_LOOK };
   const S = stage.scene, clock = new Clock(), root = new THREE.Group(); S.add(root);
   let s = rules.newMatch({ names: players.map(p => p.name), count: players.length });
   /** @type {any[]} */ const queue = [];
@@ -38,23 +46,23 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
 
   // ---- the lawn ----
   stage.controls.enabled = false;
-  // Coop's backyard round the lawn (scene.js), on a soft summer afternoon
+  // the yard round the lawn (scene.js: Coop's backyard on a summer afternoon; scene-turf.js: the beach club at night)
   stage.setMood(MOOD);
   const yard = buildYard(); root.add(yard.group);
   { // the graded lawn, with a skirt that runs out to the yard so the grade reads against the horizon
-    const M = 5, w = LAWN.half * 2 + M * 2, l = LAWN.len + M * 2, g = new THREE.PlaneGeometry(w, l, 96, 160); g.rotateX(-Math.PI / 2);
+    const M = look.skirt, w = LAWN.half * 2 + M * 2, l = LAWN.len + M * 2, g = new THREE.PlaneGeometry(w, l, 96, 160); g.rotateX(-Math.PI / 2);
     const p = g.attributes.position;
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), z = p.getZ(i) + LAWN.len / 2, ex = Math.max(0, Math.abs(x) - LAWN.half), ez = Math.max(0, -z, z - LAWN.len), out = clamp(Math.hypot(ex, ez) / M, 0, 1);
-      p.setXYZ(i, x, lerp(hAt(clamp(x, -LAWN.half, LAWN.half), clamp(z, 0, LAWN.len)), -0.35, ease(out)), z);
+      p.setXYZ(i, x, lerp(hAt(clamp(x, -LAWN.half, LAWN.half), clamp(z, 0, LAWN.len)), look.drop, ease(out)), z);
     }
     g.computeVertexNormals();
-    const t = grassTexture('#6aa946', '#5e9c3d', 10, 0.05); t.repeat.set(4, 7);
-    const turf = mesh(g, new THREE.MeshStandardMaterial({ map: t, roughness: 0.95 }), { cast: false, receive: true }); root.add(turf);
+    const t = grassTexture(look.a, look.b, look.stripes, look.noise); t.repeat.set(look.repeat[0], look.repeat[1]);
+    const turf = mesh(g, new THREE.MeshStandardMaterial({ map: t, roughness: look.rough }), { cast: false, receive: true }); root.add(turf);
     // boundary string
     const pts = []; const edge = (x0, z0, x1, z1) => { for (let i = 0; i <= 40; i++) { const x = lerp(x0, x1, i / 40), z = lerp(z0, z1, i / 40); pts.push(V3(x, hAt(x, z) + 0.02, z)); } };
     edge(-LAWN.half, 0, LAWN.half, 0); edge(LAWN.half, 0, LAWN.half, LAWN.len); edge(LAWN.half, LAWN.len, -LAWN.half, LAWN.len); edge(-LAWN.half, LAWN.len, -LAWN.half, 0);
-    root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xf6f6ee })));
+    root.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: look.line })));
   }
   const wire = mat(0xf4f3ef, { rough: 0.4, metal: 0.2 });
   for (const w of WICKETS) {
@@ -113,7 +121,7 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
     const tx = clamp(b.x + u.x * d, -LAWN.half - 2, LAWN.half + 2), tz = clamp(b.z + u.z * d, -2, LAWN.len + 2);
     // never through the fence or into a house: the camera stays inside the yard
     const cx = clamp(b.x - u.x * back, CAMERA_BOX.x0, CAMERA_BOX.x1); let cz = clamp(b.z - u.z * back, CAMERA_BOX.z0, CAMERA_BOX.z1);
-    if (cx > CANOPY.x && cz < CANOPY.z) cz = CANOPY.z;
+    if (CANOPY && cx > CANOPY.x && cz < CANOPY.z) cz = CANOPY.z;
     return { pos: V3(cx, y + up, cz), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1, tz) };
   }
   const glide = (c, dur = 0.8) => stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { dur });
@@ -399,14 +407,15 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
     ['Wickets', 'Run your next wicket the way the arrow points for one more stroke. Two in one stroke gives two. The turning stake gives one.'],
     ['Roquet', 'Hit another ball for two strokes: the croquet stroke with the balls touching, then one more. Or place your ball a mallet head away and play one.'],
     ['Deadness', 'You can roquet each ball once a turn. Running your next wicket lets you hit them all again.'],
-    ['The lawn', 'It is graded: balls curve down the mounds and into the hollows. Hit the finishing stake after all 14 wickets to win.']]);
+    ['The lawn', `${place.name}: ${place.surface.toLowerCase()}. ${turf ? 'It is level and fast: a ball runs a long way and keeps its line, and one that leaves the lawn comes back a mallet head inside.' : 'The long grass slows every ball, so strike firmly. The lawn is graded: balls curve down the mounds and into the hollows.'} Hit the finishing stake after all 14 wickets to win.`]]);
   hud.log(`Croquet: ${players.length} player${players.length === 1 ? '' : 's'}, nine wickets, ${ftIn(LAWN.len)} lawn`);
+  hud.log(`${place.name}: ${place.surface.toLowerCase()}, ${place.pace.toLowerCase()}`);
   hud.map(drawMap, { open: true });
   { const c = cameraFor(START, 0, 4); stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { instant: true }); }
   clock.after(0.2, () => proceed(true));
 
   return {
-    id: 'croquet', get state() { return s; }, get phase() { return phase; }, get step() { return step; }, get aim() { return aim; }, world: () => world,
+    id: 'croquet', court, get state() { return s; }, get phase() { return phase; }, get step() { return step; }, get aim() { return aim; }, world: () => world,
     tick(sec) { for (let t = 0; t < sec; t += 1 / 60) { frame(1 / 60); stage.stepAnim(1 / 60); } stage.invalidate(); },
     /** Tests: set the power without a finger. */
     pull(p) { if (phase !== 'aim') return; if (step !== 'power') setStep('power'); pull = p; refresh(); },

@@ -5,8 +5,10 @@ import { Figure } from '../../lib/figure.js';
 import { ftIn, mph } from '../../lib/units.js';
 import { AimLine, ballMesh, stand, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
-import { COURT, R, PALLINO_R, MASS, PALLINO_MASS, makeWorld, throwBall, releasePoint, speedFor, angleFor, loftFor, forecast, pallinoValid } from './court.js';
-import { buildYard, MOOD, POST_X } from './scene.js';
+import { COURT, R, PALLINO_R, MASS, PALLINO_MASS, makeWorld as makeCourtWorld, throwBall, releasePoint, speedFor, angleFor, loftFor, forecast, pallinoValid } from './court.js';
+import * as shellYard from './scene.js';
+import * as turfYard from './scene-turf.js';
+import { cleanCourt, courtOf } from '../common/courts.js';
 
 export const TEAMS = [{ name: 'Red', hex: '#d8261c' }, { name: 'Green', hex: '#1d8a4a' }];
 const AIM_MAX = 24, STAND_BACK = 0.95, BX = 0.18, FOOT = 0.11;
@@ -30,7 +32,11 @@ const mixPose = (a, b, u) => { const o = {}; for (const k in a) o[k] = lerp(a[k]
 /**
  * net: null to play on this device, or { mine: [seat, ...], send(event) } when the other players are on their own phones.
  */
-export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 4 : 2, onExit, net = null }) {
+export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 4 : 2, onExit, net = null, court: courtId = '' }) {
+  // the court: its surface sets the ball physics (court.js) and its yard the scene
+  const court = cleanCourt('bocce', courtId), place = courtOf('bocce', court), turf = court === 'turf';
+  const { buildYard, MOOD, POST_X } = turf ? turfYard : shellYard;
+  const makeWorld = () => makeCourtWorld(court);
   const S = stage.scene, clock = new Clock(), root = new THREE.Group(); S.add(root);
   let m = rules.newMatch({ mode, names: players.map(p => p.name) });
   let world = makeWorld();
@@ -41,7 +47,7 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   let aim = 0, nudge = 0, pull = 0, drag = 0, anim = null, held = null, camMode = 'behind', disposed = false;
   let loft = 0, press = null, settledPull = 0;   // loft 0..1 builds while the finger holds the power steady (press: since when)
 
-  // ---- the yard: shell courts, string lights, the pergola lounge (scene.js), at golden hour ----
+  // ---- the yard round the court (scene.js: the shell court at golden hour; scene-turf.js: the beach club at night) ----
   stage.controls.enabled = false;
   stage.setMood(MOOD);
   const yard = buildYard(stage); root.add(yard.group);
@@ -119,7 +125,7 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     const d = dirNow(), a = clamp(aim + nudge + drag, -AIM_MAX, AIM_MAX), rp = releasePoint(d, a);
     pose(topPose(pull), a);
     // the same physics as the throw, for a lone ball: where it lands and where it stops
-    const f = forecast(d, a, pull > 0 ? pull : 0.5, pull > 0 ? loft : 0), live = pull > 0;
+    const f = forecast(d, a, pull > 0 ? pull : 0.5, pull > 0 ? loft : 0, court), live = pull > 0;
     const along = Math.hypot(f.rest.x - rp.x, f.rest.z - rp.z), roll = Math.hypot(f.rest.x - f.land.x, f.rest.z - f.land.z);
     if (live) {
       const n = Math.min(arc.instanceMatrix.count, f.path.length); arc.count = n;
@@ -329,15 +335,17 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   const offHold = stage.onFrame(() => { if (press && phase === 'aim') { const l = loftFor((performance.now() - press) / 1000); if (Math.abs(l - loft) > 0.004 || (l === 1 && loft !== 1)) { loft = l; if (pull > 0) refresh(); } } });
   hud.howTo([['Pull down', 'anywhere on the court to swing the ball back. The further you pull, the harder the throw.'],
     ['Slide sideways', 'while you pull to steer, or tap the arrows to turn the aim.'],
-    ['Hold to loft', 'Once the power is where you want it, keep your finger still: the longer you hold, the higher the throw (watch the blue bar). It flies further, lands softly and rolls less, and can sail over balls in front. Let go quickly for a low, rolling throw. Dots show the flight, a white ring where it lands and a yellow one where it stops.'],
+    ['Hold to loft', `Once the power is where you want it, keep your finger still: the longer you hold, the higher the throw (watch the blue bar). ${turf ? 'It flies further and can sail over balls in front, but on turf over concrete it bounces and runs on.' : 'It flies further, lands softly and rolls less, and can sail over balls in front.'} Let go quickly for a low, rolling throw. Dots show the flight, a white ring where it lands and a yellow one where it stops.`],
+    ['The court', `${place.name}: ${place.surface.toLowerCase()}. ${place.blurb}`],
     ['Let go', 'to throw. Closest ball to the yellow pallino is IN; the other side throws until it gets inside.'],
     ['Scoring', 'When all eight balls are down, the IN side scores a point for each ball closer than the other side\'s best. First to 11.']]);
   hud.log(`Bocce: ${mode === 4 ? 'two against two, two balls each' : 'one against one, four balls each'}`);
+  hud.log(`${place.name}: ${place.surface.toLowerCase()}, ${place.pace.toLowerCase()}`);
   behind(0); stage.goTo({ pos: cam.pos.toArray(), target: cam.tgt.toArray() }, { instant: true });
   clock.after(0.2, beginTurn);
 
   return {
-    id: 'bocce', get state() { return m; }, get phase() { return phase; }, world: () => world,
+    id: 'bocce', court, get state() { return m; }, get phase() { return phase; }, world: () => world,
     /** Tests: run the game clock and physics forward without waiting for frames. */
     tick(sec) { for (let t = 0; t < sec; t += 1 / 60) { frame(1 / 60); stage.stepAnim(1 / 60); } stage.invalidate(); },
     /** Tests: pull without a finger. */

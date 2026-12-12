@@ -55,3 +55,6 @@ export function inBounds(b) {
   const moved = x !== b.x || z !== b.z; b.x = x; b.z = z; return moved;
 }
 export const outOfBounds = b => Math.abs(b.x) > LAWN.half || b.z < 0 || b.z > LAWN.len;
+
+/** STUB (replaced by the surface model): the grade of a court. */
+export const heightOn = () => height;
