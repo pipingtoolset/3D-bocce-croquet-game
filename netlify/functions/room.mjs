@@ -174,6 +174,7 @@ async function sendEvent(body, store, now) {
   if (ev.id !== undefined && (typeof ev.id !== 'string' || ev.id.length > 48)) fail(400, 'bad-event', 'Bad event id.');
   if (ev.t === 'stroke' || ev.t === 'throw') {
     if (!Number.isFinite(ev.a) || !Number.isFinite(ev.p) || ev.p < 0 || ev.p > 1 || !isPlainObject(ev.after)) fail(400, 'bad-event', 'A move needs its aim, power and result.');
+    if (ev.l !== undefined && (!Number.isFinite(ev.l) || ev.l < 0 || ev.l > 1)) fail(400, 'bad-event', 'Loft runs from 0 to 1.');
   }
   const res = await update(store, code, now, (room) => {
     const me = typeof body.token === 'string' ? room.players.find((p) => p.token === body.token) : null;

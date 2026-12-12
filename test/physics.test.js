@@ -103,3 +103,53 @@ test('croquet: every target in the sequence can be made in order, ending on the 
   }
   assert.equal(s.phase, 'over'); assert.equal(s.winner, 0);
 });
+
+test('bocce loft: holding longer lofts the ball higher, it carries further and rolls less, and power still sets the length', () => {
+  const { forecast, loftFor, angleFor, COURT: C } = court;
+  assert.equal(loftFor(0.2), 0); assert.equal(loftFor(0.45), 0); assert.equal(loftFor(1.6), 1); assert.equal(loftFor(3), 1);
+  assert.ok(loftFor(0.8) > 0 && loftFor(0.8) < loftFor(1.2) && loftFor(1.2) < 1, 'loft rises with the hold');
+  assert.equal(angleFor(0), 11); assert.ok(angleFor(1) > 45);
+  for (const p of [0.4, 0.7, 1]) {
+    const flat = forecast(1, 0, p, 0), lob = forecast(1, 0, p, 1);
+    const carry = f => f.land.z - C.foul, roll = f => f.rest.z - f.land.z;
+    assert.ok(carry(lob) > carry(flat) * 2, `lob carries further at ${p}`);
+    assert.ok(roll(lob) < roll(flat) * 0.3, `lob rolls less at ${p}: ${roll(lob)} vs ${roll(flat)}`);
+    assert.ok(lob.peak > flat.peak + 1, 'lob flies higher');
+    const rf = flat.rest.z - C.foul, rl = lob.rest.z - C.foul;
+    if (p >= 0.7) assert.ok(Math.abs(rl - rf) / rf < 0.25, `a long pull stops at about the same length either way: ${rf} vs ${rl}`);
+  }
+});
+test('bocce loft: a lob flies over a ball lying in front; a rolling throw knocks it', () => {
+  const { makeWorld, throwBall, forecast, R, MASS, COURT: C } = court;
+  const p = 0.6, mid = C.foul + 3;
+  for (const [loft, hits] of [[0, true], [1, false]]) {
+    const w = makeWorld(), block = w.add('block', 0, mid, R, MASS), b = w.add('b', 0, 0, R, MASS);
+    throwBall(w, b, 1, 0, p, 0, loft); w.settle();
+    const hit = w.events.some(e => e.type === 'hit');
+    assert.equal(hit, hits, `loft ${loft}: hit ${hit}`);
+    if (!hits) assert.ok(Math.abs(block.z - mid) < 1e-9, 'the ball in front did not move');
+  }
+  // the guide shows exactly where a lone throw stops
+  const f = forecast(-1, 4, 0.7, 0.6), w = makeWorld(), b = w.add('b', 0, 0, R, MASS);
+  throwBall(w, b, -1, 4, 0.7, 0, 0.6); w.settle();
+  assert.ok(Math.hypot(b.x - f.rest.x, b.z - f.rest.z) < 1e-9);
+});
+
+test('bocce: a lob that clears the side boards is out of the court; a rolling ball still bounces off them', () => {
+  const { makeWorld, throwBall, R, MASS } = court;
+  let w = makeWorld(), b = w.add('b', 0, 0, R, MASS);
+  throwBall(w, b, 1, 20, 1, 0, 1); w.settle();
+  assert.ok(b.out, 'flew over the boards'); assert.ok(Math.abs(b.x) > court.COURT.half, `lands outside: x ${b.x}`);
+  assert.ok(w.events.some(e => e.type === 'out')); assert.ok(!w.events.some(e => e.type === 'wall'));
+  assert.equal(court.pallinoValid({ x: b.x, z: 10, out: true }, 1), false);
+  w = makeWorld(); b = w.add('b', 0, 0, R, MASS);
+  throwBall(w, b, 1, 20, 1, 0, 0); w.settle();
+  assert.ok(!b.out && Math.abs(b.x) <= court.COURT.half, 'a low throw stays in'); assert.ok(w.events.some(e => e.type === 'wall'));
+});
+test('a lob landing on a resting ball rebounds upward from it, and the resting ball stays on the ground', () => {
+  const { makeWorld, R, MASS } = court, w = makeWorld();
+  const low = w.add('low', 0, 5, R, MASS), top = w.add('top', 0.01, 5, R, MASS);
+  w.launch(top, 0.01, 5, 0.5, 0, -3, 0.2);
+  let up = false; for (let i = 0; i < 120; i++) { w.step(); if (top.air && top.vy > 0) up = true; }
+  assert.ok(up, 'the falling ball bounced back up'); assert.equal(low.air, false); assert.equal(low.y, 0);
+});

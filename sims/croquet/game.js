@@ -8,6 +8,7 @@ import { netGateRuns } from '../common/world.js';
 import { AimLine, ballMesh, stand, malletMesh, aimMallet, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
 import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, SEQ, START, COLORS, MALLET_HEAD, height, makeWorld, speedFor, reach, inBounds, outOfBounds } from './course.js';
+import { buildYard, MOOD, CAMERA_BOX, CANOPY } from './scene.js';
 
 // the stroke: a centre-stance pendulum. The mallet swings about a point just above the hands.
 const ZB = 0.3, PY = 1.08, RT = PY - R, HEAD_HALF = 0.115, ZC = ZB - R - HEAD_HALF, TOP_DEG = 38, REACH = 0.82;
@@ -37,9 +38,9 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
 
   // ---- the lawn ----
   stage.controls.enabled = false;
-  stage.scene.fog.near = 45; stage.scene.fog.far = 280;
-  const yard = mesh(new THREE.PlaneGeometry(140, 140), new THREE.MeshStandardMaterial({ map: (() => { const t = grassTexture('#4c8838', '#478234', 8, 0.07); t.repeat.set(34, 34); return t; })(), roughness: 1 }), { cast: false, receive: true });
-  yard.rotation.x = -Math.PI / 2; yard.position.set(0, -0.35, LAWN.len / 2); root.add(yard);
+  // Coop's backyard round the lawn (scene.js), on a soft summer afternoon
+  stage.setMood(MOOD);
+  const yard = buildYard(); root.add(yard.group);
   { // the graded lawn, with a skirt that runs out to the yard so the grade reads against the horizon
     const M = 5, w = LAWN.half * 2 + M * 2, l = LAWN.len + M * 2, g = new THREE.PlaneGeometry(w, l, 96, 160); g.rotateX(-Math.PI / 2);
     const p = g.attributes.position;
@@ -110,7 +111,10 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
     const u = heading(a), k = stage.camera.aspect < 0.8 ? 1.12 : 1, y = hAt(b.x, b.z), high = camMode === 'high';
     const back = (high ? 2.5 + 0.5 * d : 3.4 + 0.75 * d) * k, up = (high ? 7 + 0.55 * d : 2.0 + 0.2 * d) * k;
     const tx = clamp(b.x + u.x * d, -LAWN.half - 2, LAWN.half + 2), tz = clamp(b.z + u.z * d, -2, LAWN.len + 2);
-    return { pos: V3(b.x - u.x * back, y + up, b.z - u.z * back), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1, tz) };
+    // never through the fence or into a house: the camera stays inside the yard
+    const cx = clamp(b.x - u.x * back, CAMERA_BOX.x0, CAMERA_BOX.x1); let cz = clamp(b.z - u.z * back, CAMERA_BOX.z0, CAMERA_BOX.z1);
+    if (cx > CANOPY.x && cz < CANOPY.z) cz = CANOPY.z;
+    return { pos: V3(cx, y + up, cz), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1, tz) };
   }
   const glide = (c, dur = 0.8) => stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { dur });
 
@@ -416,6 +420,6 @@ export function createCroquet({ stage, hud, players, onExit, net = null }) {
       if (phase === 'aim' || phase === 'choose') { ghost(false); aimLine.hide(); hud.power(null); hud.actions([]); phase = 'wait'; }
       pump();
     },
-    dispose() { disposed = true; ghost(false); off(); drag(); clock.clear(); hud.banner(null); hud.map(null); S.remove(root); },
+    dispose() { disposed = true; ghost(false); off(); drag(); clock.clear(); hud.banner(null); hud.map(null); S.remove(root); yard.dispose(); stage.resetMood(); },
   };
 }

@@ -84,3 +84,15 @@ test('the match ends at 11', () => {
   }
   assert.equal(s.phase, 'over'); assert.equal(s.winner, 0); assert.ok(s.score[0] >= 11); assert.equal(s.score[0], 12);
 });
+
+test('a ball out of the court never takes the point and never scores', async () => {
+  const R = await import('../sims/bocce/rules.js');
+  const s = R.newMatch({ mode: 2, names: ['A', 'B'] });
+  R.pallinoThrown(s, { x: 0, z: 10 }, true);
+  R.ballThrown(s, { x: 0, z: 10 }, [{ x: 3, z: 10, dead: true }]);          // A's first ball flies over the boards
+  assert.equal(s.inTeam, null); assert.equal(s.turn.team, 1, 'nobody is in: B throws');
+  R.ballThrown(s, { x: 0, z: 10 }, [{ x: 3, z: 10, dead: true }, { x: 0, z: 12 }]);   // B lands 2 m away
+  assert.equal(s.inTeam, 1); assert.equal(s.turn.team, 0);
+  R.ballThrown(s, { x: 0, z: 10 }, [{ x: 3, z: 10, dead: true }, { x: 0, z: 12 }, { x: 0.1, z: 10, dead: true }]);   // dead, even though it is close
+  assert.equal(s.inTeam, 1, 'a dead ball next to the pallino does not count');
+});

@@ -220,7 +220,7 @@ function sendMove(event, tries = 0) {
 }
 
 // ---------------------------------------------------------------- the on-court HUD
-const ui = { turn: $('#turn'), score: $('#score'), hint: $('#hint'), toast: $('#toast'), actions: $('#actions'), power: $('#power'), powerFill: $('#power i'), powerText: $('#power span'),
+const ui = { turn: $('#turn'), score: $('#score'), hint: $('#hint'), toast: $('#toast'), actions: $('#actions'), power: $('#power'), powerFill: $('#power i'), powerLoft: $('#power b'), powerText: $('#power span'),
   banner: $('#banner'), drawer: $('#drawer'), drawerBody: $('#drawer-body'), more: $('#btn-more'), map: $('#map'), mapBtn: $('#btn-map') };
 const data = { howTo: [], stats: [], log: [], mapDraw: null, mapOn: false, sub: '' };
 const TITLE = document.title;
@@ -261,7 +261,8 @@ const hud = {
       ui.actions.append(b);
     }
   },
-  power(p) { ui.power.hidden = !p; if (!p) return; ui.powerFill.style.width = `${Math.round(p.value * 100)}%`; ui.powerText.textContent = p.text; },
+  /** {value: power 0..1, loft?: 0..1 (a thin bar across the top), text} */
+  power(p) { ui.power.hidden = !p; if (!p) return; ui.powerFill.style.width = `${Math.round(p.value * 100)}%`; ui.powerLoft.style.width = `${Math.round((p.loft || 0) * 100)}%`; ui.powerText.textContent = p.text; },
   banner(b) {
     // once someone has left an online match that is the one thing to say, whatever the game asks for
     if (gone) b = { title: `${gone} left the match`, lines: ['The match cannot go on without them.'], actions: [{ label: 'Back to the start', primary: true, onClick: () => leaveRoom() }] };
@@ -348,7 +349,7 @@ function begin(kind, players, net) {
   data.log = []; data.stats = []; hud.banner(null); hud.map(null); closeDrawer(); ui.toast.hidden = true;
   const o = { stage, hud, players, net, onExit: exit };
   game = kind === 'bocce' ? createBocce({ ...o, mode: players.length >= 4 ? 4 : 2 }) : createCroquet(o);
-  window.__game = game;
+  window.__game = game; window.__stage = stage;   // test hooks
   if (location.hash !== '#play') history.pushState(null, '', '#play');
 }
 function startLocal() {

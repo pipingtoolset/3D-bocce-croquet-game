@@ -8,7 +8,7 @@ await mkdir(out, { recursive: true });
 await build({ entryPoints: ['app.js'], bundle: true, format: 'esm', minify: true, target: 'es2020', outfile: `${out}/app.js`, legalComments: 'none', logLevel: 'info' });
 await build({ entryPoints: ['app.css'], bundle: true, minify: true, external: ['fonts/*'], outfile: `${out}/app.css`, logLevel: 'info' });
 for (const f of ['index.html', 'manifest.webmanifest', 'og.jpg']) await cp(f, `${out}/${f}`);
-for (const d of ['art', 'fonts', 'icons']) await cp(d, `${out}/${d}`, { recursive: true });
+for (const d of ['art', 'fonts', 'icons']) await cp(d, `${out}/${d}`, { recursive: true, filter: f => !/[\\/]incoming([\\/]|$)/.test(f) });   // raw art drops stay out of the site
 await mkdir(`${out}/licenses`, { recursive: true });
 await cp('lib/vendor/THREE-LICENSE.txt', `${out}/licenses/THREE-LICENSE.txt`);
 const html = await readFile(`${out}/index.html`, 'utf8');

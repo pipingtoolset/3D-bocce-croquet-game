@@ -6,7 +6,7 @@
 
 export const G = 9.81;
 
-/** @typedef {{id:number|string,x:number,z:number,y:number,vx:number,vz:number,vy:number,r:number,m:number,air:boolean,moving:boolean,live:boolean}} Ball */
+/** @typedef {{id:number|string,x:number,z:number,y:number,vx:number,vz:number,vy:number,r:number,m:number,air:boolean,moving:boolean,live:boolean,out:boolean}} Ball */
 
 export class World {
   /**
@@ -14,24 +14,26 @@ export class World {
    * @param {number} o.decel            rolling deceleration on the grass, m/s^2
    * @param {number} [o.dt]             time step, s
    * @param {(x:number,z:number)=>{h:number,gx:number,gz:number}} [o.height]
-   * @param {{x0:number,x1:number,z0:number,z1:number,e:number}|null} [o.walls]   solid boards round the court
+   * @param {{x0:number,x1:number,z0:number,z1:number,e:number,h?:number}|null} [o.walls]   boards round the court, h high (a ball
+   *   flying over them leaves the court for good: it is marked out and the boards no longer touch it)
    * @param {{id:string,x:number,z:number,r:number,e:number,h?:number}[]} [o.posts] upright wires and stakes
    * @param {{id:string,x:number,z:number,nx:number,nz:number,half:number}[]} [o.gates] lines a ball can run through
    * @param {number} [o.restitution]    ball on ball
    * @param {number} [o.bounce]         share of vertical speed kept at a landing
+   * @param {number} [o.land]           how much a landing ball digs in: the share of its along-ground speed lost is land * sin^2(descent angle)
    */
   constructor(o) {
     this.decel = o.decel; this.dt = o.dt || 1 / 240;
     this.height = o.height || (() => FLAT);
     this.walls = o.walls || null; this.posts = o.posts || []; this.gates = o.gates || [];
-    this.restitution = o.restitution ?? 0.9; this.bounce = o.bounce ?? 0.3;
+    this.restitution = o.restitution ?? 0.9; this.bounce = o.bounce ?? 0.3; this.land = o.land ?? 0.5;
     /** @type {Ball[]} */ this.balls = [];
     /** @type {object[]} */ this.events = [];
     this.time = 0;
   }
   /** @returns {Ball} */
   add(id, x, z, r, m = 1) {
-    const b = { id, x, z, y: 0, vx: 0, vz: 0, vy: 0, r, m, air: false, moving: false, live: true };
+    const b = { id, x, z, y: 0, vx: 0, vz: 0, vy: 0, r, m, air: false, moving: false, live: true, out: false };
     this.balls.push(b); return b;
   }
   get(id) { return this.balls.find(b => b.id === id); }
@@ -49,9 +51,9 @@ export class World {
       if (b.air) {
         b.vy -= G * dt; b.x += b.vx * dt; b.z += b.vz * dt; b.y += b.vy * dt;
         if (b.y <= 0 && b.vy < 0) {
-          const vh = Math.hypot(b.vx, b.vz), a = Math.atan2(-b.vy, vh), keep = 1 - 0.5 * Math.sin(a) ** 2;
+          const vh = Math.hypot(b.vx, b.vz), a = Math.atan2(-b.vy, vh), keep = Math.max(0.1, 1 - this.land * Math.sin(a) ** 2);
           b.y = 0; b.vx *= keep; b.vz *= keep; b.vy = -this.bounce * b.vy;
-          ev.push({ type: 'land', ball: b.id, t: this.time, x: b.x, z: b.z });
+          ev.push({ type: 'land', ball: b.id, t: this.time, x: b.x, z: b.z, angle: a * 180 / Math.PI, speed: Math.hypot(vh, b.vy / this.bounce) });
           if (b.vy < 0.7) { b.vy = 0; b.air = false; }
         }
       } else {
@@ -86,7 +88,10 @@ export class World {
       }
       // boards
       const w = this.walls;
-      if (w) {
+      if (w && !b.out && w.h != null && b.y > w.h && (b.x - b.r < w.x0 || b.x + b.r > w.x1 || b.z - b.r < w.z0 || b.z + b.r > w.z1)) {
+        b.out = true; ev.push({ type: 'out', ball: b.id, t: this.time });   // over the boards
+      }
+      if (w && !b.out) {
         if (b.x - b.r < w.x0 && b.vx < 0) { b.x = w.x0 + b.r; b.vx *= -w.e; b.vz *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'x0', t: this.time }); }
         if (b.x + b.r > w.x1 && b.vx > 0) { b.x = w.x1 - b.r; b.vx *= -w.e; b.vz *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'x1', t: this.time }); }
         if (b.z - b.r < w.z0 && b.vz < 0) { b.z = w.z0 + b.r; b.vz *= -w.e; b.vx *= 0.8; ev.push({ type: 'wall', ball: b.id, side: 'z0', t: this.time }); }
@@ -109,7 +114,11 @@ export class World {
         if (vn < 0) {
           const J = -(1 + this.restitution) * vn / (ia + ib);
           a.vx -= J * ia * nx; a.vz -= J * ia * nz; b.vx += J * ib * nx; b.vz += J * ib * nz;
-          if (a.air) a.vy -= J * ia * ny; if (b.air) b.vy += J * ib * ny;
+          // a ball in the air meeting one on the ground: the ground takes the up-and-down part, so the flying ball
+          // rebounds from it as from something fixed (and is lifted clear of it)
+          if (a.air && !b.air) { a.vy += (1 + this.restitution) * vn * ny; a.y += Math.max(0, min - d) * Math.abs(ny); }
+          else if (b.air && !a.air) { b.vy -= (1 + this.restitution) * vn * ny; b.y += Math.max(0, min - d) * Math.abs(ny); }
+          else { if (a.air) a.vy -= J * ia * ny; if (b.air) b.vy += J * ib * ny; }
           a.moving = b.moving = true;
           ev.push({ type: 'hit', a: a.id, b: b.id, speed: -vn, t: this.time });
         }

@@ -13,7 +13,7 @@ export const TARGET = 11;
 export const BALLS_PER_TEAM = 4;
 const TIE = 0.002; // two balls within 2 mm of the same distance are level
 
-/** @typedef {{x:number,z:number}} P */
+/** @typedef {{x:number,z:number,dead?:boolean}} P */
 
 export function newMatch({ mode = 2, names = [], target = TARGET } = {}) {
   const n = mode === 4 ? 4 : 2;
@@ -55,7 +55,8 @@ export function pallinoThrown(s, pos, valid) {
 /** Closest ball of each team to the pallino (centre to centre), Infinity for a team with none down. */
 export function closest(s) {
   const c = [Infinity, Infinity];
-  for (const b of s.balls) { const d = Math.hypot(b.x - s.pallino.x, b.z - s.pallino.z); b.d = d; if (d < c[b.team]) c[b.team] = d; }
+  // a dead ball (out of the court) is never closest and never scores
+  for (const b of s.balls) { const d = b.dead ? Infinity : Math.hypot(b.x - s.pallino.x, b.z - s.pallino.z); b.d = d; if (d < c[b.team]) c[b.team] = d; }
   return c;
 }
 
@@ -69,13 +70,13 @@ export function ballThrown(s, pallino, rest) {
   if (rest.length !== s.balls.length + 1) throw new Error('rest must list every earlier ball and the new one');
   const { team, player } = s.turn;
   s.balls.push({ team, player, x: 0, z: 0, d: 0 });
-  rest.forEach((p, i) => { s.balls[i].x = p.x; s.balls[i].z = p.z; });
+  rest.forEach((p, i) => { s.balls[i].x = p.x; s.balls[i].z = p.z; if (p.dead) s.balls[i].dead = true; });
   s.pallino = { x: pallino.x, z: pallino.z };
   s.thrown[player] += 1; s.lastThrower[team] = player;
-  const c = closest(s), level = Math.abs(c[0] - c[1]) <= TIE;
+  const c = closest(s), none = c[0] === Infinity && c[1] === Infinity, level = none || Math.abs(c[0] - c[1]) <= TIE;
   s.inTeam = level ? null : (c[0] < c[1] ? 0 : 1);
-  // the OUT team throws; with the balls level, the team that just threw goes again
-  const want = s.inTeam === null ? team : 1 - s.inTeam, other = 1 - want;
+  // the OUT team throws; with the balls level, the team that just threw goes again; with no ball in play at all, the other team
+  const want = none ? 1 - team : s.inTeam === null ? team : 1 - s.inTeam, other = 1 - want;
   const next = ballsLeft(s, want) > 0 ? want : ballsLeft(s, other) > 0 ? other : null;
   if (next === null) return endFrame(s, c);
   s.turn = { team: next, player: nextPlayer(s, next) };

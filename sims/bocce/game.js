@@ -1,11 +1,12 @@
 // Bocce in 3D: a full match on one court, each player on their own phone or all sharing one. The rules live in rules.js and the ball
 // physics in court.js; this file draws the court, takes the throw from the player's finger and runs the frame.
-import { THREE, mat, mesh, grassTexture } from '../../lib/stage.js';
+import { THREE } from '../../lib/stage.js';
 import { Figure } from '../../lib/figure.js';
 import { ftIn, mph } from '../../lib/units.js';
 import { AimLine, ballMesh, stand, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
-import { COURT, R, PALLINO_R, MASS, PALLINO_MASS, makeWorld, throwBall, releasePoint, reach, speedFor, pallinoValid } from './court.js';
+import { COURT, R, PALLINO_R, MASS, PALLINO_MASS, makeWorld, throwBall, releasePoint, speedFor, angleFor, loftFor, forecast, pallinoValid } from './court.js';
+import { buildYard, MOOD, POST_X } from './scene.js';
 
 export const TEAMS = [{ name: 'Red', hex: '#d8261c' }, { name: 'Green', hex: '#1d8a4a' }];
 const AIM_MAX = 24, STAND_BACK = 0.95, BX = 0.18, FOOT = 0.11;
@@ -20,8 +21,9 @@ function joints(o) {
 }
 const stride = s => 0.3 + 0.3 * s;
 const topPose = s => ({ z: -0.03 * s, y: 0.93 - 0.03 * s, tip: 6 + 18 * s, arm: 14 - 84 * Math.pow(s, 0.8), elbow: 26 - 21 * Math.min(1, s * 3), knee: 10 + 12 * s, armL: 4 + 14 * s, twist: -6 * s, step: 0 });
-const relPose = s => ({ z: 0.5 * stride(s), y: 0.78 - 0.14 * s, tip: 34 + 16 * s, arm: 12, elbow: 6, knee: 45 + 45 * s, armL: -12 - 16 * s, twist: 8 * s, elbowL: 30, step: 1 });
-const thruPose = s => ({ z: 0.66 * stride(s), y: 0.82 - 0.14 * s, tip: 28 + 16 * s, arm: 52 + 34 * s, elbow: 16, knee: 28 + 30 * s, armL: -18 - 14 * s, twist: 12 * s, elbowL: 30, step: 1 });
+// l: loft 0..1. A lofted throw lets go later in the swing, the arm higher and the body more upright, and follows through high.
+const relPose = (s, l = 0) => ({ z: 0.5 * stride(s), y: 0.78 - 0.14 * s + 0.08 * l, tip: (34 + 16 * s) * (1 - 0.45 * l), arm: 12 + 75 * l, elbow: 6, knee: (45 + 45 * s) * (1 - 0.4 * l), armL: -12 - 16 * s, twist: 8 * s, elbowL: 30, step: 1 });
+const thruPose = (s, l = 0) => ({ z: 0.66 * stride(s), y: 0.82 - 0.14 * s + 0.06 * l, tip: (28 + 16 * s) * (1 - 0.5 * l), arm: Math.min(165, 52 + 34 * s + 72 * l), elbow: 16, knee: (28 + 30 * s) * (1 - 0.4 * l), armL: -18 - 14 * s, twist: 12 * s, elbowL: 30, step: 1 });
 const endPose = s => ({ z: 0.7 * stride(s), y: 0.9, tip: 10, arm: 24, elbow: 24, knee: 14, armL: -4, twist: 4, elbowL: 24, step: 1 });
 const mixPose = (a, b, u) => { const o = {}; for (const k in a) o[k] = lerp(a[k] ?? b[k], b[k] ?? a[k], u); return o; };
 
@@ -37,23 +39,20 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   let shot = null, playing = null;
   const mine = (pl = m.turn ? m.turn.player : -1) => !net || net.mine.includes(pl);
   let aim = 0, nudge = 0, pull = 0, drag = 0, anim = null, held = null, camMode = 'behind', disposed = false;
-  const reachAt = Array.from({ length: 21 }, (_, i) => reach(i / 20));
-  const reachFor = p => { const f = clamp(p, 0, 1) * 20, i = Math.min(19, Math.floor(f)); return lerp(reachAt[i], reachAt[i + 1], f - i); };
+  let loft = 0, press = null, settledPull = 0;   // loft 0..1 builds while the finger holds the power steady (press: since when)
 
-  // ---- the court ----
+  // ---- the yard: shell courts, string lights, the pergola lounge (scene.js), at golden hour ----
   stage.controls.enabled = false;
-  stage.scene.fog.near = 40; stage.scene.fog.far = 260;
-  const yard = mesh(new THREE.PlaneGeometry(120, 120), new THREE.MeshStandardMaterial({ map: (() => { const t = grassTexture('#4f8c3a', '#4a8636', 8, 0.07); t.repeat.set(30, 30); return t; })(), roughness: 1 }), { cast: false, receive: true });
-  yard.rotation.x = -Math.PI / 2; yard.position.set(0, -0.004, COURT.len / 2); root.add(yard);
-  const turf = mesh(new THREE.PlaneGeometry(COURT.half * 2, COURT.len), new THREE.MeshStandardMaterial({ map: (() => { const t = grassTexture('#69a845', '#5f9e3e', 10, 0.05); t.repeat.set(1, 4); return t; })(), roughness: 0.95 }), { cast: false, receive: true });
-  turf.rotation.x = -Math.PI / 2; turf.position.set(0, 0, COURT.len / 2); root.add(turf);
-  const wood = mat(0x8a6a45, { rough: 0.8 });
-  for (const sx of [-1, 1]) { const b = mesh(new THREE.BoxGeometry(0.09, COURT.board, COURT.len + 0.18), wood, { receive: true }); b.position.set(sx * (COURT.half + 0.045), COURT.board / 2, COURT.len / 2); root.add(b); }
-  for (const z of [-0.045, COURT.len + 0.045]) { const b = mesh(new THREE.BoxGeometry(COURT.half * 2 + 0.18, COURT.board, 0.09), wood, { receive: true }); b.position.set(0, COURT.board / 2, z); root.add(b); }
-  const lineM = new THREE.MeshBasicMaterial({ color: 0xf4f4ee, transparent: true, opacity: 0.85 });
-  for (const [z, w] of [[COURT.foul, 0.05], [COURT.len - COURT.foul, 0.05], [COURT.len / 2, 0.035]]) { const l = new THREE.Mesh(new THREE.PlaneGeometry(COURT.half * 2, w), lineM); l.rotation.x = -Math.PI / 2; l.position.set(0, 0.006, z); root.add(l); }
+  stage.setMood(MOOD);
+  const yard = buildYard(stage); root.add(yard.group);
 
   const aimLine = new AimLine(root);
+  // the flight guide: dots along the arc to where the ball lands, a ring where it lands and a smaller one where it stops
+  const arc = new THREE.InstancedMesh(new THREE.SphereGeometry(0.022, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff6e6, transparent: true, opacity: 0.9 }), 48);
+  arc.count = 0; arc.frustumCulled = false; root.add(arc);
+  const ringAt = (r, color) => { const o = new THREE.Mesh(new THREE.RingGeometry(r * 0.72, r, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false })); o.visible = false; root.add(o); return o; };
+  const landRing = ringAt(0.14, 0xffffff), restRing = ringAt(0.08, 0xffe066);
+  const hideGuide = () => { aimLine.hide(); arc.count = 0; landRing.visible = restRing.visible = false; };
   const pallinoM = ballMesh(PALLINO_R, '#ffd23c'); pallinoM.visible = false; root.add(pallinoM);
   const inTag = label('IN', { size: 0.26 }); inTag.visible = false; root.add(inTag);
   /** @type {{mesh: THREE.Mesh, body: any, team: number}[]} */ let balls = [];
@@ -72,7 +71,8 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     if (camMode === 'high') { cam.pos.set(0, 11, rp.z - d * 3); cam.tgt.set(0, 0, COURT.len / 2 + d * 1.5); }
   }
   function watch(p) { // look at the head from a little short of it
-    const d = dirNow(); cam.pos.set(p.x + 1.3, 2.3, p.z - d * 4.2); cam.tgt.set(p.x, 0.05, p.z);
+    const d = dirNow(); let cx = p.x + 1.3; if (POST_X.some(x => Math.abs(cx - x) < 0.45)) cx = p.x - 1.3;   // not inside a light post
+    cam.pos.set(cx, 2.3, p.z - d * 4.2); cam.tgt.set(p.x, 0.05, p.z);
     if (camMode === 'high') { cam.pos.set(p.x, 7.5, p.z - d * 2.2); }
   }
   const glide = (dur = 0.9) => stage.goTo({ pos: cam.pos.toArray(), target: cam.tgt.toArray() }, { dur });
@@ -102,8 +102,9 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
       const what = m.phase === 'pallino' ? 'Throw the pallino' : m.inTeam === null ? 'Your throw' : m.inTeam === p.team ? 'IN · throw again' : 'OUT · get inside';
       hud.turn({ name: net && mine(p.id) ? `${p.name} (you)` : p.name, color: t.hex, detail: what });
     }
+    yard.board.set({ names: m.mode === 2 ? m.players.map(p => p.name) : TEAMS.map(t => t.name), colors: TEAMS.map(t => t.hex), score: m.score, line: m.phase === 'over' ? 'Final' : `Frame ${m.frame} · first to ${m.target}` });
     const rows = m.players.map(p => ({ name: p.name, color: TEAMS[p.team].hex, cells: [m.mode === 4 ? TEAMS[p.team].name : '', `${m.perPlayer - m.thrown[p.id]} of ${m.perPlayer} balls left`] }));
-    const lie = balls.length && pallinoB ? balls.map((b, i) => ({ i, team: b.team, d: gap(b) })).sort((a, b) => a.d - b.d).map((b, k) => ({ name: `${k + 1}. ${TEAMS[b.team].name}`, color: TEAMS[b.team].hex, cells: [ftIn(b.d)] })) : [];
+    const lie = balls.length && pallinoB ? balls.filter(b => !b.body.out).map((b, i) => ({ i, team: b.team, d: gap(b) })).sort((a, b) => a.d - b.d).map((b, k) => ({ name: `${k + 1}. ${TEAMS[b.team].name}`, color: TEAMS[b.team].hex, cells: [ftIn(b.d)] })) : [];
     hud.stats([{ title: 'Players', rows }, ...(lie.length ? [{ title: 'Closest to the pallino', rows: lie }] : [])]);
   }
   function actions() {
@@ -117,13 +118,22 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     if (phase !== 'aim') return;
     const d = dirNow(), a = clamp(aim + nudge + drag, -AIM_MAX, AIM_MAX), rp = releasePoint(d, a);
     pose(topPose(pull), a);
-    aimLine.set(rp.x, rp.z, rp.ux, rp.uz, Math.max(1.2, reachFor(pull > 0 ? pull : 0.5)), () => 0, pull > 0);
-    hud.power(pull > 0 ? { value: pull, text: `${mph(speedFor(pull))} · about ${ftIn(reachFor(pull))}` } : null);
+    // the same physics as the throw, for a lone ball: where it lands and where it stops
+    const f = forecast(d, a, pull > 0 ? pull : 0.5, pull > 0 ? loft : 0), live = pull > 0;
+    const along = Math.hypot(f.rest.x - rp.x, f.rest.z - rp.z), roll = Math.hypot(f.rest.x - f.land.x, f.rest.z - f.land.z);
+    if (live) {
+      const n = Math.min(arc.instanceMatrix.count, f.path.length); arc.count = n;
+      for (let i = 0; i < n; i++) { const p = f.path[Math.round(i * (f.path.length - 1) / Math.max(1, n - 1))]; arc.setMatrixAt(i, new THREE.Matrix4().setPosition(p.x, p.y, p.z)); }
+      arc.instanceMatrix.needsUpdate = true;
+      landRing.position.set(f.land.x, 0.012, f.land.z); restRing.position.set(f.rest.x, 0.014, f.rest.z); landRing.visible = true; restRing.visible = roll > 0.25;
+      if (roll > 0.25) aimLine.set(f.land.x, f.land.z, (f.rest.x - f.land.x) / roll, (f.rest.z - f.land.z) / roll, roll, () => 0, true); else aimLine.hide();
+    } else { arc.count = 0; landRing.visible = restRing.visible = false; aimLine.set(rp.x, rp.z, rp.ux, rp.uz, Math.max(1.2, along), () => 0, false); }
+    hud.power(live ? { value: pull, loft, text: `${mph(speedFor(pull, loft))}${loft > 0.04 ? ` · ${Math.round(angleFor(loft))}° loft` : ''} · stops about ${ftIn(along)}` } : null);
     stage.invalidate();
   }
   function beginTurn() {
     if (disposed) return;
-    phase = 'aim'; pull = 0; drag = 0; nudge = 0; anim = null;
+    phase = 'aim'; pull = 0; drag = 0; nudge = 0; anim = null; loft = 0; press = null;
     const d = dirNow(), rp = releasePoint(d, 0);
     aim = m.phase === 'ball' && pallinoB ? clamp(headingOf((pallinoB.x - rp.x) * d, (pallinoB.z - rp.z) * d), -AIM_MAX, AIM_MAX) : 0;
     // the ball waiting in the hand
@@ -132,28 +142,29 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     held.visible = true; if (!isPal) root.add(held);
     showThrower(); paint(); actions();
     behind(aim); glide(0.9);
-    hud.hint(isPal ? 'Pull down and let go to throw the pallino past the centre line' : 'Pull down to set the power, slide to aim, let go to throw');
+    hud.hint(isPal ? 'Pull down and let go to throw the pallino past the centre line. Hold to loft it.' : 'Pull down for power, slide to aim. Hold to loft it, let go to throw.');
     refresh();
     if (!mine() || queue.length) { // their throw, on their own phone (or throws from the room still to show)
-      phase = 'wait'; aimLine.hide(); hud.power(null); hud.actions([]); hud.hint(`Waiting for ${m.players[m.turn.player].name} to throw`); pump(); return;
+      phase = 'wait'; hideGuide(); hud.power(null); hud.actions([]); hud.hint(`Waiting for ${m.players[m.turn.player].name} to throw`); pump(); return;
     }
     if (net) hud.attention('Your turn');
   }
-  function release(power, aimDelta) {
+  function release(power, aimDelta, l = loft) {
     if (phase !== 'aim') return;
     drag = aimDelta; const a = clamp(aim + nudge + drag, -AIM_MAX, AIM_MAX), s = clamp(power, 0.05, 1);
-    phase = 'throw'; pull = s; aimLine.hide(); hud.power(null); hud.actions([]); hud.hint('');
-    anim = { t: 0, a, s, done: false };
+    l = clamp(Number(l) || 0, 0, 1); press = null;
+    phase = 'throw'; pull = s; hideGuide(); hud.power(null); hud.actions([]); hud.hint('');
+    anim = { t: 0, a, s, l, done: false };
   }
-  function letGo(a, s) {
+  function letGo(a, s, l = 0) {
     const d = dirNow(), isPal = m.phase === 'pallino';
-    world.events.length = 0; shot = { t: 'throw', by: m.turn.player, a, p: s };
+    world.events.length = 0; shot = { t: 'throw', by: m.turn.player, a, p: s, l };
     const body = isPal ? (pallinoB = world.add('pallino', 0, 0, PALLINO_R, PALLINO_MASS)) : world.add(`b${balls.length}`, 0, 0, R, MASS);
-    const v = throwBall(world, body, d, a, s);
+    const v = throwBall(world, body, d, a, s, 0, l);
     const from = held.position.clone(), entry = { mesh: held, body, team: isPal ? -1 : m.turn.team, from, blend: 0, speed: v };
     if (isPal) pallinoB.entry = entry; else balls.push(entry);
     held = null; phase = 'roll'; rolling = entry; rollT = 0;
-    hud.log(`${m.players[m.turn.player].name} ${isPal ? 'threw the pallino' : 'threw'} at ${mph(v)}`);
+    hud.log(`${m.players[m.turn.player].name} ${isPal ? 'threw the pallino' : l > 0.3 ? 'lobbed' : 'threw'} at ${mph(v)}${l > 0.04 ? `, ${Math.round(angleFor(l))}° loft` : ''}`);
   }
   let rolling = null, rollT = 0;
   function syncMeshes() {
@@ -189,11 +200,12 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
       phase = 'pause'; clock.after(0.9, beginTurn); return;
     }
     const before = m.inTeam, team = m.turn.team, mine = balls[balls.length - 1];
-    rules.ballThrown(m, { x: pallinoB.x, z: pallinoB.z }, balls.map(b => ({ x: b.body.x, z: b.body.z })));
-    const best = balls.slice().sort((a, b) => gap(a) - gap(b))[0];
-    inTag.visible = m.inTeam !== null; if (m.inTeam !== null) { inTag.position.set(best.body.x, 0.36, best.body.z); inTag.userData.set('IN', TEAMS[best.team].hex, '#ffffff'); }
+    // a ball that flew over the boards is out of play: it counts as thrown but can never be closest
+    rules.ballThrown(m, { x: pallinoB.x, z: pallinoB.z }, balls.map(b => ({ x: b.body.x, z: b.body.z, dead: !!b.body.out })));
+    const best = balls.filter(b => !b.body.out).sort((a, b) => gap(a) - gap(b))[0];
+    inTag.visible = m.inTeam !== null && !!best; if (inTag.visible) { inTag.position.set(best.body.x, 0.36, best.body.z); inTag.userData.set('IN', TEAMS[best.team].hex, '#ffffff'); }
     const hits = world.events.filter(e => e.type === 'hit').length;
-    const line = `${who.name}: ${ftIn(gap(mine))} from the pallino${hits ? ' after a knock' : ''}`;
+    const line = mine.body.out ? `${who.name}: over the boards and out of play` : `${who.name}: ${ftIn(gap(mine))} from the pallino${hits ? ' after a knock' : ''}`;
     hud.log(line);
     let msg = line + '. ';
     if (m.phase === 'ball') msg += m.inTeam === null ? 'Level: throw again.' : `${teamLabel(m.inTeam)} ${m.inTeam === team ? (before === team ? 'keeps' : 'takes') : 'still has'} the point.`;
@@ -234,12 +246,12 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   function rematch() { hud.banner(null); clock.clear(); queue.length = 0; playing = null; anim = null; if (held && held !== pallinoM) root.remove(held); held = null; clearBalls(); m = rules.newMatch({ mode, names: players.map(p => p.name) }); hud.log('New match'); behind(0); glide(1.2); clock.after(1.2, beginTurn); }
 
   // ---- playing with people on other phones: every throw travels as its aim, its power and the lie it left ----
-  const snap = () => ({ m: JSON.parse(JSON.stringify(m)), balls: balls.map(b => ({ x: b.body.x, z: b.body.z, team: b.team })), pallino: pallinoB ? { x: pallinoB.x, z: pallinoB.z } : null });
+  const snap = () => ({ m: JSON.parse(JSON.stringify(m)), balls: balls.map(b => ({ x: b.body.x, z: b.body.z, team: b.team, out: !!b.body.out })), pallino: pallinoB ? { x: pallinoB.x, z: pallinoB.z } : null });
   function applySnap(o) {
     if (held && held !== pallinoM) root.remove(held);
     held = null; clearBalls(); m = JSON.parse(JSON.stringify(o.m));
     if (o.pallino) { pallinoB = world.add('pallino', o.pallino.x, o.pallino.z, PALLINO_R, PALLINO_MASS); pallinoB.entry = { mesh: pallinoM, body: pallinoB, team: -1, from: V3(), blend: 1 }; pallinoM.visible = true; }
-    o.balls.forEach((b, i) => { const me = ballMesh(R, TEAMS[b.team].hex); root.add(me); balls.push({ mesh: me, body: world.add(`b${i}`, b.x, b.z, R, MASS), team: b.team, from: V3(), blend: 1 }); });
+    o.balls.forEach((b, i) => { const me = ballMesh(R, TEAMS[b.team].hex); root.add(me); const body = world.add(`b${i}`, b.x, b.z, R, MASS); body.out = !!b.out; balls.push({ mesh: me, body, team: b.team, from: V3(), blend: 1 }); });
     syncMeshes();
     if (m.inTeam !== null && balls.length && pallinoB) { const best = balls.slice().sort((a, b) => gap(a) - gap(b))[0]; inTag.visible = true; inTag.position.set(best.body.x, 0.36, best.body.z); inTag.userData.set('IN', TEAMS[best.team].hex, '#ffffff'); }
     stage.invalidate();
@@ -260,7 +272,7 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     const ev = queue.shift();
     if (!m.turn || ev.by !== m.turn.player) { applySnap(ev.after); hud.log(ev.line); paint(); resume(); return; }   // out of step: take their lie
     playing = ev; hud.hint(`${m.players[ev.by].name} throws`);
-    phase = 'throw'; pull = ev.p; anim = { t: 0, a: ev.a, s: ev.p, done: false };
+    phase = 'throw'; pull = ev.p; anim = { t: 0, a: ev.a, s: ev.p, l: clamp(Number(ev.l) || 0, 0, 1), done: false };
   }
 
   // ---- the frame loop ----
@@ -268,15 +280,15 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     if (disposed) return;
     clock.tick(dt);
     if (phase === 'throw' && anim) {
-      anim.t += dt; const { s, a } = anim, T1 = 0.26, T2 = 0.3, T3 = 0.5;
+      anim.t += dt; const { s, a, l } = anim, T1 = 0.26 + 0.08 * l, T2 = 0.3, T3 = 0.5;
       let o;
-      if (anim.t < T1) o = mixPose(topPose(s), relPose(s), ease(anim.t / T1) ** 1.3);
-      else { if (!anim.done) { anim.done = true; pose(relPose(s), a); letGo(a, s); } o = anim.t < T1 + T2 ? mixPose(relPose(s), thruPose(s), ease((anim.t - T1) / T2)) : mixPose(thruPose(s), endPose(s), ease(clamp((anim.t - T1 - T2) / T3, 0, 1))); }
+      if (anim.t < T1) o = mixPose(topPose(s), relPose(s, l), ease(anim.t / T1) ** 1.3);
+      else { if (!anim.done) { anim.done = true; pose(relPose(s, l), a); letGo(a, s, l); } o = anim.t < T1 + T2 ? mixPose(relPose(s, l), thruPose(s, l), ease((anim.t - T1) / T2)) : mixPose(thruPose(s, l), endPose(s), ease(clamp((anim.t - T1 - T2) / T3, 0, 1))); }
       pose(o, a); stage.invalidate();
       if (anim.t > T1 + T2 + T3) anim = null;
     } else if (phase === 'roll' && anim) { // the follow-through carries on while the ball is away
-      anim.t += dt; const { s, a } = anim, T1 = 0.26, T2 = 0.3, T3 = 0.5;
-      pose(anim.t < T1 + T2 ? mixPose(relPose(s), thruPose(s), ease(clamp((anim.t - T1) / T2, 0, 1))) : mixPose(thruPose(s), endPose(s), ease(clamp((anim.t - T1 - T2) / T3, 0, 1))), a);
+      anim.t += dt; const { s, a, l } = anim, T1 = 0.26 + 0.08 * l, T2 = 0.3, T3 = 0.5;
+      pose(anim.t < T1 + T2 ? mixPose(relPose(s, l), thruPose(s, l), ease(clamp((anim.t - T1) / T2, 0, 1))) : mixPose(thruPose(s, l), endPose(s), ease(clamp((anim.t - T1 - T2) / T3, 0, 1))), a);
       if (anim.t > T1 + T2 + T3) anim = null;
     }
     if (phase === 'roll') {
@@ -285,20 +297,39 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
       const b = rolling.body, d = dirNow();
       // the camera goes with the ball, a few paces behind it
       const back = camMode === 'high' ? 2 : 4.4, up = camMode === 'high' ? 8 : 2.1;
-      stage.place(V3(b.x * 0.5, up, b.z - d * back), V3(b.x, 0.1, b.z + d * 1.2), 1 - Math.pow(0.02, dt));
+      // a lob climbs: the camera lifts with it and looks up at it, then settles as it comes down
+      stage.place(V3(b.x * 0.5, Math.max(up, b.y + 1.5), b.z - d * back), V3(b.x, 0.1 + b.y * 0.75, b.z + d * 1.2), 1 - Math.pow(0.02, dt));
       stage.shadowFocus(V3(b.x, 0, b.z), 7); stage.invalidate();
       if (!world.moving || rollT > 25) { world.halt(); syncMeshes(); rolling = null; settled(); }
     }
   }
   const off = stage.onFrame(frame);
-  const swing = hud.swing({
+  // the finger: pull down for power, slide sideways to steer, and the longer it stays down the more the throw is lofted
+  const swing = hud.drag({
     enabled: () => phase === 'aim',
-    onPull(p, a) { pull = p; drag = a; refresh(); },
-    onRelease(p, a) { release(p, a); },
-    onCancel() { pull = 0; drag = 0; refresh(); },
+    onStart() { press = null; settledPull = 0; loft = 0; pull = 0; drag = 0; },
+    onMove(d) {
+      if (phase !== 'aim') return;
+      pull = clamp(d.py / Math.min(280, d.h * 0.36), 0, 1); drag = clamp(d.dx * 60, -22, 22);
+      // the loft clock runs only while the power is held steady: pulling further (or back) starts it again; steering does not
+      if (pull < 0.06) { press = null; loft = 0; } else if (!press || Math.abs(pull - settledPull) > 0.035) { press = performance.now(); settledPull = pull; loft = 0; }
+      refresh();
+    },
+    onEnd(d, ok) { const l = press ? loftFor((performance.now() - press) / 1000) : 0; press = null; if (phase !== 'aim') return; if (ok && pull >= 0.06) release(pull, drag, l); else { pull = 0; drag = 0; loft = 0; refresh(); } },
+    onKey(k) {
+      if (k === 'ArrowDown' || k === 'ArrowUp') { pull = clamp(pull + (k === 'ArrowDown' ? 0.05 : -0.05), 0, 1); refresh(); return true; }
+      if (k === 'PageUp' || k === 'l' || k === 'L') { loft = clamp(loft + 0.1, 0, 1); refresh(); return true; }
+      if (k === 'PageDown' || k === 'k' || k === 'K') { loft = clamp(loft - 0.1, 0, 1); refresh(); return true; }
+      if ((k === 'Enter' || k === ' ') && pull >= 0.06) { release(pull, 0, loft); return true; }
+      if (k === 'Escape' && pull) { pull = 0; loft = 0; refresh(); return true; }
+      return false;
+    },
   });
+  // loft builds while the finger is held, so it is read every frame rather than on every move
+  const offHold = stage.onFrame(() => { if (press && phase === 'aim') { const l = loftFor((performance.now() - press) / 1000); if (Math.abs(l - loft) > 0.004 || (l === 1 && loft !== 1)) { loft = l; if (pull > 0) refresh(); } } });
   hud.howTo([['Pull down', 'anywhere on the court to swing the ball back. The further you pull, the harder the throw.'],
     ['Slide sideways', 'while you pull to steer, or tap the arrows to turn the aim.'],
+    ['Hold to loft', 'Once the power is where you want it, keep your finger still: the longer you hold, the higher the throw (watch the blue bar). It flies further, lands softly and rolls less, and can sail over balls in front. Let go quickly for a low, rolling throw. Dots show the flight, a white ring where it lands and a yellow one where it stops.'],
     ['Let go', 'to throw. Closest ball to the yellow pallino is IN; the other side throws until it gets inside.'],
     ['Scoring', 'When all eight balls are down, the IN side scores a point for each ball closer than the other side\'s best. First to 11.']]);
   hud.log(`Bocce: ${mode === 4 ? 'two against two, two balls each' : 'one against one, four balls each'}`);
@@ -310,18 +341,18 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     /** Tests: run the game clock and physics forward without waiting for frames. */
     tick(sec) { for (let t = 0; t < sec; t += 1 / 60) { frame(1 / 60); stage.stepAnim(1 / 60); } stage.invalidate(); },
     /** Tests: pull without a finger. */
-    pull(p, a = 0) { pull = p; drag = a; refresh(); },
+    pull(p, a = 0, l = loft) { pull = p; drag = a; loft = clamp(l, 0, 1); refresh(); },
     /** Tests: throw without a finger. */
-    throw(power, aimDelta = 0) { release(power, aimDelta); },
+    throw(power, aimDelta = 0, l = 0) { release(power, aimDelta, l); },
     next() { if (m.phase === 'frameEnd' && phase !== 'walk') walk(); },
     snapshot: snap,
     /** Throws made on other phones, in order. */
     remote(events) {
       queue.push(...events);
       // the room is ahead of this phone (it rejoined, or fell out of step): stop waiting for a throw here and take the room's
-      if (phase === 'aim') { aimLine.hide(); hud.power(null); hud.actions([]); phase = 'wait'; }
+      if (phase === 'aim') { hideGuide(); press = null; hud.power(null); hud.actions([]); phase = 'wait'; }
       pump();
     },
-    dispose() { disposed = true; off(); swing(); clock.clear(); hud.banner(null); S.remove(root); },
+    dispose() { disposed = true; off(); offHold(); swing(); clock.clear(); hud.banner(null); S.remove(root); yard.dispose(); stage.resetMood(); },
   };
 }
