@@ -9,8 +9,9 @@ import { COURT, R, PALLINO_R, MASS, PALLINO_MASS, makeWorld as makeCourtWorld, t
 import * as shellYard from './scene.js';
 import * as turfYard from './scene-turf.js';
 import { cleanCourt, courtOf } from '../common/courts.js';
+import { TEAMS, frameSummary } from './summary.js';
 
-export const TEAMS = [{ name: 'Red', hex: '#d8261c' }, { name: 'Green', hex: '#1d8a4a' }];
+export { TEAMS };
 const AIM_MAX = 24, STAND_BACK = 0.95, BX = 0.18, FOOT = 0.11;
 
 // ---- the thrower's body: an underhand pendulum roll (pull 0..1) ----
@@ -40,7 +41,7 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   const S = stage.scene, clock = new Clock(), root = new THREE.Group(); S.add(root);
   let m = rules.newMatch({ mode, names: players.map(p => p.name) });
   let world = makeWorld();
-  let phase = 'idle';            // aim | throw | roll | pause | walk | wait | over
+  let phase = 'idle';            // aim | throw | roll | pause | summary | walk | wait | over
   /** @type {any[]} */ const queue = [];
   let shot = null, playing = null;
   const mine = (pl = m.turn ? m.turn.player : -1) => !net || net.mine.includes(pl);
@@ -76,10 +77,12 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     cam.tgt.set(u.x * d * 2.5, 0.2, rp.z + d * 6.5);
     if (camMode === 'high') { cam.pos.set(0, 11, rp.z - d * 3); cam.tgt.set(0, 0, COURT.len / 2 + d * 1.5); }
   }
-  function watch(p) { // look at the head from a little short of it
+  function watch(p, low = false) { // look at the head from a little short of it
     const d = dirNow(); let cx = p.x + 1.3; if (POST_X.some(x => Math.abs(cx - x) < 0.45)) cx = p.x - 1.3;   // not inside a light post
     cam.pos.set(cx, 2.3, p.z - d * 4.2); cam.tgt.set(p.x, 0.05, p.z);
     if (camMode === 'high') { cam.pos.set(p.x, 7.5, p.z - d * 2.2); }
+    // low: the head sits in the bottom third of the screen, below the summary card. Look past it, from a step higher.
+    if (low) { cam.pos.set(cx * 0.7, 4.2, p.z - d * 6.5); cam.tgt.set(p.x * 0.7, 0, p.z + d * 3.8); }
   }
   const glide = (dur = 0.9) => stage.goTo({ pos: cam.pos.toArray(), target: cam.tgt.toArray() }, { dur });
 
@@ -220,22 +223,26 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     phase = 'pause';
     if (m.phase === 'ball') clock.after(2.0, beginTurn); else clock.after(2.0, frameOver);
   }
+  /**
+   * The frame is scored: the summary card over the head for 5 s (or until Continue), then the walk to the other end. On every
+   * phone alike, so nobody waits on anybody's tap; throws that arrive from the room meanwhile wait in the queue (pump needs 'wait').
+   * The frame that wins the match keeps its card up, with Rematch and Leave.
+   */
   function frameOver() {
-    if (disposed || phase === 'walk' || (m.phase !== 'frameEnd' && m.phase !== 'over')) return;
-    const L = m.last, over = m.phase === 'over';
-    const title = L.winner === null ? 'Level frame: no score' : `${teamLabel(L.winner)} scores ${L.points}`;
-    hud.log(`Frame ${L.frame}: ${title}`);
-    paint();
+    if (disposed || phase === 'walk' || phase === 'summary' || (m.phase !== 'frameEnd' && m.phase !== 'over')) return;
+    const L = m.last, over = m.phase === 'over', card = frameSummary(m, players);
+    hud.log(`Frame ${L.frame}: ${L.winner === null ? 'Level frame: no score' : `${teamLabel(L.winner)} scores ${L.points}`}`);
+    paint(); hud.turn(null); hud.hint(''); hud.actions([]); hud.power(null);
+    if (pallinoB) { watch(pallinoB, true); glide(0.9); }   // the head stays in view below the card
     if (over) {
-      phase = 'over'; hud.turn(null);
-      hud.banner({ title: `${teamLabel(m.winner)} wins!`, lines: [`${m.score[m.winner]} to ${m.score[1 - m.winner]} after ${m.frame} frames`],
+      phase = 'over';
+      hud.summary({ ...card, sticky: true,
         actions: [{ label: 'Rematch', primary: true, onClick: () => { rematch(); if (net) net.send({ t: 'rematch' }); } }, { label: net ? 'Leave' : 'Change game', onClick: onExit }] });
       pump();   // a rematch may already be waiting from another phone
       return;
     }
-    hud.banner({ title, lines: [`${m.players.length === 2 ? m.players[0].name : TEAMS[0].name} ${m.score[0]}  ·  ${m.players.length === 2 ? m.players[1].name : TEAMS[1].name} ${m.score[1]}`, L.winner === null ? 'Same team throws the pallino from the other end.' : `${teamLabel(L.winner)} throws the pallino from the other end.`],
-      actions: net ? [] : [{ label: 'Walk to the other end', primary: true, onClick: walk }] });
-    if (net) clock.after(3.5, walk);   // everyone is on their own phone: the walk needs nobody's tap
+    phase = 'summary';
+    hud.summary({ ...card, seconds: 5, onDone: () => { if (!disposed && phase === 'summary') walk(); } });
   }
   function clearBalls() {
     for (const b of balls) { root.remove(b.mesh); b.mesh.geometry.dispose(); }
@@ -243,13 +250,13 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
   }
   function walk() {
     if (disposed || m.phase !== 'frameEnd') return;
-    hud.banner(null); phase = 'walk'; figs.forEach(f => { f.root.visible = false; });
+    hud.summary(null); phase = 'walk'; figs.forEach(f => { f.root.visible = false; });
     rules.nextFrame(m); clearBalls(); paint();
     hud.toast('Walking to the other end');
     behind(0); glide(2.4);
     clock.after(2.5, beginTurn);
   }
-  function rematch() { hud.banner(null); clock.clear(); queue.length = 0; playing = null; anim = null; if (held && held !== pallinoM) root.remove(held); held = null; clearBalls(); m = rules.newMatch({ mode, names: players.map(p => p.name) }); hud.log('New match'); behind(0); glide(1.2); clock.after(1.2, beginTurn); }
+  function rematch() { hud.summary(null); clock.clear(); queue.length = 0; playing = null; anim = null; if (held && held !== pallinoM) root.remove(held); held = null; clearBalls(); m = rules.newMatch({ mode, names: players.map(p => p.name) }); hud.log('New match'); behind(0); glide(1.2); clock.after(1.2, beginTurn); }
 
   // ---- playing with people on other phones: every throw travels as its aim, its power and the lie it left ----
   const snap = () => ({ m: JSON.parse(JSON.stringify(m)), balls: balls.map(b => ({ x: b.body.x, z: b.body.z, team: b.team, out: !!b.body.out })), pallino: pallinoB ? { x: pallinoB.x, z: pallinoB.z } : null });
@@ -270,7 +277,7 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     if (queue.length > 1 || queue[0].t !== 'throw') {
       const all = queue.splice(0), reset = all.map(e => e.t).lastIndexOf('rematch'), last = all.filter((e, i) => i > reset && e.t === 'throw').pop();
       if (reset < 0 && !last) return;
-      hud.banner(null); clock.clear();
+      hud.summary(null); clock.clear();   // a rematch from another phone takes down the match card here
       if (reset >= 0) { if (held && held !== pallinoM) root.remove(held); held = null; clearBalls(); m = rules.newMatch({ mode, names: players.map(p => p.name) }); hud.log('New match'); }
       if (last) { applySnap(last.after); hud.log(last.line); }
       figs.forEach(f => { f.root.visible = false; }); paint(); behind(0); glide(0.8); resume(); return;
@@ -353,6 +360,8 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
     /** Tests: throw without a finger. */
     throw(power, aimDelta = 0, l = 0) { release(power, aimDelta, l); },
     next() { if (m.phase === 'frameEnd' && phase !== 'walk') walk(); },
+    /** Tests: is the end-of-frame card holding the game? */
+    get summary() { return phase === 'summary' || (phase === 'over' && m.phase === 'over'); },
     snapshot: snap,
     /** Throws made on other phones, in order. */
     remote(events) {
@@ -361,6 +370,6 @@ export function createBocce({ stage, hud, players, mode = players.length >= 4 ? 
       if (phase === 'aim') { hideGuide(); press = null; hud.power(null); hud.actions([]); phase = 'wait'; }
       pump();
     },
-    dispose() { disposed = true; off(); offHold(); swing(); clock.clear(); hud.banner(null); S.remove(root); yard.dispose(); stage.resetMood(); },
+    dispose() { disposed = true; off(); offHold(); swing(); clock.clear(); hud.banner(null); hud.summary(null); S.remove(root); yard.dispose(); stage.resetMood(); },
   };
 }
