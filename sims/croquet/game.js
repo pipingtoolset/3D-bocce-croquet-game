@@ -1,4 +1,4 @@
-// Nine-wicket croquet in 3D on a graded lawn, for one to four players passing one device.
+// Nine-wicket croquet in 3D on a graded lawn, for up to four players: each on their own phone, or sharing one.
 // The rules live in rules.js and the course and ball physics in course.js; this file draws the lawn, takes the stroke
 // from the player's finger, and walks the turn through wickets, roquets, croquet strokes and the stakes.
 import { THREE, mat, mesh, grassTexture } from '../../lib/stage.js';
@@ -7,7 +7,7 @@ import { ftIn, mph } from '../../lib/units.js';
 import { netGateRuns } from '../common/world.js';
 import { AimLine, ballMesh, stand, malletMesh, aimMallet, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
-import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, START, COLORS, MALLET_HEAD, height, makeWorld, speedFor, reach, inBounds, outOfBounds } from './course.js';
+import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, SEQ, START, COLORS, MALLET_HEAD, height, makeWorld, speedFor, reach, inBounds, outOfBounds } from './course.js';
 
 // the stroke: a centre-stance pendulum. The mallet swings about a point just above the hands.
 const ZB = 0.3, PY = 1.08, RT = PY - R, HEAD_HALF = 0.115, ZC = ZB - R - HEAD_HALF, TOP_DEG = 38, REACH = 0.82;
@@ -22,12 +22,17 @@ function joints(th, amp) {
     hipL: [50, 6, 6], hipR: [50, 6, 6], kneeL: [40, 0, 0], kneeR: [40, 0, 0], ankleL: [8, 0, 0], ankleR: [8, 0, 0] };
 }
 
-export function createCroquet({ stage, hud, players, onExit }) {
+/**
+ * net: null to play on this device, or { mine: [seat, ...], send(event) } when the other players are on their own phones.
+ */
+export function createCroquet({ stage, hud, players, onExit, net = null }) {
   const S = stage.scene, clock = new Clock(), root = new THREE.Group(); S.add(root);
   let s = rules.newMatch({ names: players.map(p => p.name), count: players.length });
+  /** @type {any[]} */ const queue = [];
+  let stance = { x: START.x, z: START.z }, step = 'aim', shot = null, playing = null;
   let world = makeWorld();
-  let phase = 'idle';          // aim | swing | roll | pause | choose | over
-  let aim = 0, pull = 0, drag = 0, anim = null, camMode = 'behind', disposed = false, placing = null, rollT = 0, struck = 0;
+  let phase = 'idle';          // aim | swing | roll | pause | choose | wait | over
+  let aim = 0, pull = 0, anim = null, camMode = 'behind', disposed = false, placing = null, rollT = 0, struck = 0;
   const hAt = (x, z) => height(x, z).h;
 
   // ---- the lawn ----
@@ -75,39 +80,58 @@ export function createCroquet({ stage, hud, players, onExit }) {
   const mallet = malletMesh(); mallet.visible = false; root.add(mallet);
   /** @type {(THREE.Mesh|null)[]} */ const meshes = players.map(() => null);
   const body = id => world.get(id);
+  const mine = (id = s.turn) => !net || net.mine.includes(id);
+  const newGame = () => rules.newMatch({ names: players.map(p => p.name), count: players.length });
   function syncMeshes() { for (const b of world.balls) { const m = meshes[b.id]; if (m) m.position.set(b.x, hAt(b.x, b.z) + b.r, b.z); } }
   function targetPoint(id = s.turn) {
     const t = rules.target(s, id); if (!t) return null;
     if (t.type === 'stake') return { x: STAKES[t.post].x, z: STAKES[t.post].z, dir: 0 };
     const w = WICKETS.find(q => q.id === t.gate); return { x: w.x, z: w.z, dir: t.dir };
   }
+  const wicketNo = i => (i < 7 ? i + 1 : i);   // 1 to 7 going out, 8 to 14 coming home
   function placeMark() {
     const p = targetPoint(); mark.visible = !!p && phase !== 'over'; if (!p) return;
     const y = hAt(p.x, p.z); ringM.color.set(COLORS[s.turn].hex === '#1b1b1f' ? '#ffffff' : COLORS[s.turn].hex);
     ring.position.set(p.x, y + 0.015, p.z);
     arrow.visible = p.dir !== 0; arrow.position.set(p.x, y + 0.03, p.z - p.dir * 0.42); arrow.rotation.y = p.dir > 0 ? 0 : Math.PI;
     num.position.set(p.x, y + (p.dir === 0 ? 0.66 : 0.52), p.z);
-    const i = s.players[s.turn].next; num.userData.set(p.dir === 0 ? '★' : (i < 7 ? i + 1 : i), COLORS[s.turn].hex, s.turn === 3 ? '#15211a' : '#ffffff');
+    num.userData.set(p.dir === 0 ? '★' : wicketNo(s.players[s.turn].next), COLORS[s.turn].hex, s.turn === 3 ? '#15211a' : '#ffffff');
   }
 
-  // ---- camera ----
-  function cameraFor(b, a) {
-    const u = heading(a), narrow = stage.camera.aspect < 0.8, y = hAt(b.x, b.z), high = camMode === 'high';
-    // behind the striker and a step to the right, so the body does not hide the ball or the line to the wicket
-    const back = high ? 5.5 : narrow ? 4.6 : 3.9, up = high ? 8.5 : narrow ? 2.8 : 2.2, side = high ? 0 : narrow ? 1.15 : 1.35, ahead = high ? 2.2 : 3.4;
-    return { pos: V3(b.x - u.x * back - u.z * side, y + up, b.z - u.z * back + u.x * side), tgt: V3(b.x + u.x * ahead, y + 0.15, b.z + u.z * ahead) };
+  // ---- camera: on the line of aim, with the point being aimed at in the centre of the screen ----
+  const turnTo = (a, b) => ((a - b + 540) % 360) - 180;   // signed degrees from b to a
+  /** How far ahead the view centres: the next target when the aim is on it (or near it), otherwise a few paces. */
+  function aimDist() {
+    const b = body(s.turn), p = targetPoint(); if (!b || !p) return 4;
+    const d = Math.hypot(p.x - b.x, p.z - b.z);
+    return Math.abs(turnTo(aim, headingOf(p.x - b.x, p.z - b.z))) < 14 ? clamp(d, 1.2, 16) : clamp(d, 3, 6);
+  }
+  function cameraFor(b, a, d = 3) {
+    const u = heading(a), k = stage.camera.aspect < 0.8 ? 1.12 : 1, y = hAt(b.x, b.z), high = camMode === 'high';
+    const back = (high ? 2.5 + 0.5 * d : 3.4 + 0.75 * d) * k, up = (high ? 7 + 0.55 * d : 2.0 + 0.2 * d) * k;
+    const tx = clamp(b.x + u.x * d, -LAWN.half - 2, LAWN.half + 2), tz = clamp(b.z + u.z * d, -2, LAWN.len + 2);
+    return { pos: V3(b.x - u.x * back, y + up, b.z - u.z * back), tgt: V3(tx, hAt(clamp(tx, -LAWN.half, LAWN.half), clamp(tz, 0, LAWN.len)) + 0.1, tz) };
   }
   const glide = (c, dur = 0.8) => stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { dur });
 
-  // ---- the striker ----
+  // ---- the striker: stands where the ball lay when the stroke was set up, and stays there ----
   function pose(th, a) {
-    const b = body(s.turn), f = figs[s.turn], u = heading(a), ox = b.x - u.x * ZB, oz = b.z - u.z * ZB, g = hAt(ox, oz);
+    const f = figs[s.turn], u = heading(a), ox = stance.x - u.x * ZB, oz = stance.z - u.z * ZB, g = hAt(ox, oz);
     const W = stand(f, { x: ox, z: oz, ground: g, yaw: a, pelvis: [0, 0.83, -0.25], joints: joints(th, clamp(pull, 0.3, 1)),
       feet: { L: [0.21, 0, 0], R: [-0.21, 0, 0] }, hands: { L: [0.012, ...onShaft(th, REACH).slice(1)], R: [-0.012, ...onShaft(th, REACH - 0.11).slice(1)] } });
     aimMallet(mallet, W(tipLocal(th)), W([0, PY, ZC]), V3(Math.cos(rad(a)), 0, -Math.sin(rad(a))));
-    stage.shadowFocus(V3(b.x, g, b.z), 8);
   }
   function showStriker(on = true) { figs.forEach((f, i) => { f.root.visible = on && i === s.turn; f.setGrip('L', 0.9); f.setGrip('R', 0.9); }); mallet.visible = on; }
+  /** While aiming, the striker is drawn see-through so the ball, the line and the wicket stay in view. */
+  const solid = new Map();
+  function ghost(on) {
+    for (const [m, v] of solid) { m.transparent = v[0]; m.opacity = v[1]; m.depthWrite = v[2]; m.needsUpdate = true; }
+    solid.clear(); if (!on) return;
+    for (const o of [figs[s.turn].root, mallet]) o.traverse(n => {
+      const m = /** @type {any} */ (n).material; if (!m || Array.isArray(m) || solid.has(m)) return;
+      solid.set(m, [m.transparent, m.opacity, m.depthWrite]); m.transparent = true; m.opacity = 0.28; m.depthWrite = false; m.needsUpdate = true;
+    });
+  }
 
   // ---- HUD ----
   const P = (id = s.turn) => s.players[id];
@@ -115,80 +139,150 @@ export function createCroquet({ stage, hud, players, onExit }) {
     hud.score(s.players.map(p => ({ name: p.name, color: COLORS[p.id].hex, value: rules.wicketsRun(p), sub: p.finished ? 'home' : '' })), 'Wickets run · 14 and both stakes to win');
     if (phase !== 'over') {
       const dead = s.dead.map(i => P(i).name).join(', ');
-      hud.turn({ name: P().name, color: COLORS[s.turn].hex, detail: `${rules.targetName(s)} · ${s.strokes} stroke${s.strokes === 1 ? '' : 's'}${dead ? ` · dead: ${dead}` : ''}` });
+      hud.turn({ name: mine() && net ? `${P().name} (you)` : P().name, color: COLORS[s.turn].hex, detail: `${rules.targetName(s)} · ${s.strokes} stroke${s.strokes === 1 ? '' : 's'}${dead ? ` · dead: ${dead}` : ''}` });
     }
     hud.stats([{ title: 'Players', rows: s.players.map(p => ({ name: p.name, color: COLORS[p.id].hex, cells: [COLORS[p.id].name, p.finished ? 'Finished' : `Next: ${rules.targetName(s, p.id)}`, `${rules.wicketsRun(p)} of 14`] })) }]);
     hud.map(drawMap);
   }
+  /** The compass (which way the stroke points, and how far off the next target) above a plan of the lawn. */
   function drawMap(g, w, h) {
-    const pad = 8, k = Math.min((w - pad * 2) / (LAWN.half * 2), (h - pad * 2) / LAWN.len), X = x => w / 2 - x * k, Z = z => h - pad - z * k;
-    g.clearRect(0, 0, w, h); g.fillStyle = '#4f9440'; g.fillRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
-    g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.strokeRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
-    const tp = targetPoint();
-    for (const wk of WICKETS) { g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.beginPath(); g.moveTo(X(wk.x - 0.35), Z(wk.z)); g.lineTo(X(wk.x + 0.35), Z(wk.z)); g.stroke(); }
-    for (const id of ['start', 'turn']) { g.fillStyle = '#f2ead8'; g.beginPath(); g.arc(X(STAKES[id].x), Z(STAKES[id].z), 3, 0, 7); g.fill(); }
-    if (tp) { g.strokeStyle = '#ffe14a'; g.lineWidth = 2; g.beginPath(); g.arc(X(tp.x), Z(tp.z), 7, 0, 7); g.stroke(); }
-    for (const b of world.balls) { g.fillStyle = COLORS[b.id].hex; g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.beginPath(); g.arc(X(b.x), Z(b.z), 4, 0, 7); g.fill(); g.stroke(); }
+    g.clearRect(0, 0, w, h);
+    const b = body(s.turn), tp = targetPoint(), live = phase === 'aim' || phase === 'wait' || phase === 'choose';
+    // compass: up is toward the turning stake
+    const cr = Math.min(30, w / 2 - 14), cx = w / 2, cy = cr + 8;
+    g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,.75)'; g.beginPath(); g.arc(cx, cy, cr, 0, 7); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = '700 10px Archivo, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('N', cx, cy - cr + 8);
+    for (let i = 1; i < 4; i++) { const a = i * Math.PI / 2; g.beginPath(); g.moveTo(cx + Math.sin(a) * cr, cy - Math.cos(a) * cr); g.lineTo(cx + Math.sin(a) * (cr - 5), cy - Math.cos(a) * (cr - 5)); g.stroke(); }
+    let note = '';
+    if (b && live) {
+      const dirTo = a => [-Math.sin(rad(a)), -Math.cos(rad(a))];   // the plan is drawn as seen from the start: +x to the left
+      if (tp) { const tb = headingOf(tp.x - b.x, tp.z - b.z), [tx, ty] = dirTo(tb); g.fillStyle = '#ffe14a'; g.beginPath(); g.arc(cx + tx * (cr - 1), cy + ty * (cr - 1), 4.5, 0, 7); g.fill();
+        const off = turnTo(aim, tb); note = Math.abs(off) < 0.75 ? 'On target' : `${Math.abs(off).toFixed(0)}° ${off > 0 ? 'left' : 'right'}`; }
+      const [nx, ny] = dirTo(aim); g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.lineCap = 'round'; g.beginPath(); g.moveTo(cx - nx * 6, cy - ny * 6); g.lineTo(cx + nx * (cr - 7), cy + ny * (cr - 7)); g.stroke();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(cx, cy, 2.5, 0, 7); g.fill();
+    }
+    g.fillStyle = note === 'On target' ? '#ffe14a' : '#ffffff'; g.font = '700 11px Archivo, sans-serif'; g.fillText(note, cx, cy + cr + 11);
+    // plan of the lawn
+    const top = cy + cr + 24, pad = 7;
+    if (h < top + 90) return;   // too short for the plan (a phone on its side): the compass alone
+    const k = Math.min((w - pad * 2) / (LAWN.half * 2), (h - top - pad) / LAWN.len), X = x => w / 2 - x * k, Z = z => top + (LAWN.len - z) * k;
+    g.fillStyle = '#2f7a35'; g.fillRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
+    g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1; g.strokeRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
+    // each wicket carries the number of this player's next visit to it; the one to run now is ringed
+    const me = P(), visit = {};
+    for (let i = SEQ.length - 1; i >= me.next; i--) if (SEQ[i].type === 'wicket') visit[SEQ[i].gate] = i;
+    g.font = '700 9px Archivo, sans-serif'; g.lineCap = 'butt';
+    for (const wk of WICKETS) {
+      const x = X(wk.x), z = Z(wk.z), half = Math.max(5, 0.42 * k), now = tp && tp.dir !== 0 && wk.x === tp.x && wk.z === tp.z, todo = visit[wk.id] != null;
+      g.strokeStyle = now ? '#ffe14a' : todo ? '#ffffff' : 'rgba(255,255,255,.4)'; g.lineWidth = now ? 4 : 3; g.beginPath(); g.moveTo(x - half, z); g.lineTo(x + half, z); g.stroke();
+      if (todo) { g.fillStyle = now ? '#ffe14a' : 'rgba(255,255,255,.85)'; const lefty = wk.x > 0.5; g.textAlign = lefty ? 'right' : 'left'; g.fillText(String(wicketNo(visit[wk.id])), lefty ? x - half - 3 : x + half + 3, z); }
+    }
+    g.textAlign = 'center';
+    for (const id of ['start', 'turn']) { const x = X(STAKES[id].x), z = Z(STAKES[id].z), now = tp && tp.dir === 0 && tp.z === STAKES[id].z;
+      g.fillStyle = now ? '#ffe14a' : '#f2ead8'; g.strokeStyle = '#b3261e'; g.lineWidth = 2; g.beginPath(); g.arc(x, z, now ? 5 : 4, 0, 7); g.fill(); g.stroke(); }
+    if (tp) { g.strokeStyle = '#ffe14a'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(tp.x), Z(tp.z), 9, 0, 7); g.stroke(); }
+    if (b && phase === 'aim') { const u = heading(aim), len = step === 'power' && pull > 0 ? reach(pull) : Math.max(2, aimDist()); g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(b.x), Z(b.z)); g.lineTo(X(b.x + u.x * len), Z(b.z + u.z * len)); g.stroke(); g.setLineDash([]); }
+    for (const o of world.balls) { const cur = o.id === s.turn; g.fillStyle = COLORS[o.id].hex; g.strokeStyle = '#ffffff'; g.lineWidth = cur ? 2 : 1; g.beginPath(); g.arc(X(o.x), Z(o.z), cur ? 5 : 4, 0, 7); g.fill(); g.stroke(); }
   }
   function actions() {
     if (phase === 'choose') { hud.actions([{ label: 'Croquet stroke', primary: true, onClick: () => choose('croquet') }, { label: 'Mallet head away', onClick: () => choose('mallet') }]); return; }
-    hud.actions(phase === 'aim' ? [{ label: '◀', hold: n => { aim += Math.min(4, 0.5 + n * 0.12); replace(); refresh(true); }, aria: 'Turn left' },
-      { label: 'Aim', onClick: () => { autoAim(); replace(); refresh(true); }, aria: 'Aim at the next target' },
-      { label: camMode === 'behind' ? 'High' : 'Low', onClick: () => { camMode = camMode === 'behind' ? 'high' : 'behind'; refresh(true); actions(); }, aria: 'Change the view' },
-      { label: '▶', hold: n => { aim -= Math.min(4, 0.5 + n * 0.12); replace(); refresh(true); }, aria: 'Turn right' }] : []);
+    if (phase !== 'aim') { hud.actions([]); return; }
+    const turn = k => n => { aim += k * Math.min(3, 0.25 + n * 0.08); replace(); refresh(true); };
+    hud.actions(step === 'aim'
+      ? [{ label: '◀', hold: turn(1), aria: 'Turn left' }, { label: '▶', hold: turn(-1), aria: 'Turn right' },
+        { label: 'Target', onClick: () => { autoAim(); replace(); refresh(true); }, aria: 'Aim at the next target' },
+        { label: 'Set power', primary: true, onClick: () => setStep('power'), aria: 'Lock the aim and set the power' }]
+      : [{ label: 'Back to aim', onClick: () => setStep('aim') },
+        { label: camMode === 'behind' ? 'High view' : 'Low view', onClick: () => { camMode = camMode === 'behind' ? 'high' : 'behind'; refresh(true); actions(); }, aria: 'Change the view' }]);
   }
 
-  // ---- a turn ----
+  // ---- a turn: aim first, then power ----
   function autoAim() {
     const b = body(s.turn), p = targetPoint(); if (!p || !b) return;
-    // aim at the mouth of the wicket from the side it must be run from; once past that line, at the wicket itself
-    const tz = p.dir && (p.z - b.z) * p.dir > 0.5 ? p.z - p.dir * 0.15 : p.z;
-    aim = headingOf(p.x - b.x, tz - b.z);
+    aim = headingOf(p.x - b.x, p.z - b.z);
   }
-  /** During a croquet or mallet-head placement the striker's ball sits behind the roqueted ball on the line of aim. */
+  /** During a croquet or mallet-head placement the striker's ball sits against (or a mallet head from) the ball it hit, on the line of aim. */
   function replace() {
-    if (!placing) return;
-    const o = body(placing.ball), b = body(s.turn), u = heading(aim), mal = placing.option === 'mallet', d = o.r + b.r + (mal ? MALLET_HEAD : 0.0005);
-    // croquet stroke: behind the other ball, to drive both. Mallet head away: in front of it, so the stroke is clear of it.
-    const k = mal ? 1 : -1;
-    b.x = clamp(o.x + k * u.x * d, -LAWN.half + b.r, LAWN.half - b.r); b.z = clamp(o.z + k * u.z * d, b.r, LAWN.len - b.r); syncMeshes();
+    const b = body(s.turn);
+    if (placing) {
+      const o = body(placing.ball), u = heading(aim), mal = placing.option === 'mallet', d = o.r + b.r + (mal ? MALLET_HEAD : 0.0005);
+      // croquet stroke: behind the other ball, to drive both. Mallet head away: in front of it, so the stroke is clear of it.
+      const k = mal ? 1 : -1;
+      b.x = clamp(o.x + k * u.x * d, -LAWN.half + b.r, LAWN.half - b.r); b.z = clamp(o.z + k * u.z * d, b.r, LAWN.len - b.r); syncMeshes();
+    }
+    stance = { x: b.x, z: b.z };
+  }
+  function setStep(to) {
+    if (phase !== 'aim') return;
+    step = to; pull = 0; actions();
+    hud.hint(to === 'aim' ? (placing ? (placing.option === 'croquet' ? 'Croquet stroke: drag left or right to choose the line for both balls' : 'Your ball is a mallet head away. Drag left or right to aim') : 'Drag left or right to aim, then set the power') : 'Pull down for power and let go to strike');
+    refresh(true);
   }
   function refresh(moveCam = false) {
     if (phase !== 'aim') return;
-    const b = body(s.turn), a = aim + drag, u = heading(a);
-    pose(topDeg(pull), a);
-    aimLine.set(b.x, b.z, u.x, u.z, Math.max(0.8, reach(pull > 0 ? pull : 0.45)), hAt, pull > 0);
-    hud.power(pull > 0 ? { value: pull, text: `${mph(speedFor(pull))} · about ${ftIn(reach(pull))} on the level` } : null);
-    if (moveCam) glide(cameraFor(b, aim), 0.35);
-    stage.invalidate();
+    const b = body(s.turn), u = heading(aim), power = step === 'power';
+    pose(topDeg(power ? pull : 0), aim);
+    aimLine.set(b.x, b.z, u.x, u.z, power && pull > 0 ? Math.max(0.8, reach(pull)) : Math.max(2, aimDist()), hAt, power && pull > 0);
+    hud.power(power ? { value: pull, text: pull > 0 ? `${mph(speedFor(pull))} · about ${ftIn(reach(pull))} on the level` : 'Pull down to set the power' } : null);
+    hud.map(drawMap);
+    if (moveCam) glide(cameraFor(b, aim, aimDist()), 0.18);
+    stage.shadowFocus(V3(b.x, hAt(b.x, b.z), b.z), 8); stage.invalidate();
+  }
+  function enter(p) { // a ball comes into play in front of the start stake, beside any ball already lying there
+    let x = START.x; while (world.balls.some(o => Math.hypot(o.x - x, o.z - START.z) < 2 * R + 0.01)) x += 2 * R + 0.02;
+    addBall(p.id, x, START.z); p.inPlay = true;
+  }
+  function addBall(id, x, z) {
+    if (!body(id)) world.add(id, x, z, R, MASS); else { const b = body(id); b.x = x; b.z = z; }
+    if (!meshes[id]) { const m = ballMesh(R, COLORS[id].hex); root.add(m); meshes[id] = m; }
+    syncMeshes();
+  }
+  /** Whatever comes next: the win, the choice after a roquet, the next stroke, or waiting for someone else's. */
+  function proceed(first = true) {
+    if (disposed) return;
+    ghost(false); paint(); placeMark();
+    if (s.phase === 'over') { phase = 'over'; showStriker(false); mark.visible = false; aimLine.hide(); hud.turn(null); hud.actions([]); hud.power(null); hud.hint('');
+      hud.banner({ title: `${P(s.winner).name} wins!`, lines: [`All 14 wickets and both stakes in ${s.turns} turns`], actions: [{ label: 'Rematch', primary: true, onClick: () => { rematch(); if (net) net.send({ t: 'rematch' }); } }, { label: net ? 'Leave' : 'Change game', onClick: onExit }] }); pump(); return; }
+    if (!mine() || queue.length) return wait();   // someone else's turn, or strokes from the room still to show
+    if (s.phase === 'croquet') { phase = 'choose'; showStriker(false); aimLine.hide(); hud.power(null); actions(); hud.hint(`You hit ${P(s.pending.ball).name}. Take the croquet stroke, or place a mallet head away.`);
+      const o = body(s.pending.ball); glide(cameraFor(o, aim, 3), 0.7); return; }
+    beginStroke(first);
+  }
+  function wait() { // someone else's turn, on their own phone
+    phase = 'wait'; anim = null; aimLine.hide(); hud.power(null); hud.actions([]);
+    const p = P(); if (!p.inPlay) enter(p);
+    const b = body(s.turn); stance = { x: b.x, z: b.z }; autoAim(); showStriker(); pose(0, aim);
+    glide(cameraFor(b, aim, aimDist()), 0.9); paint(); placeMark();
+    hud.hint(`Waiting for ${p.name} to play`); stage.invalidate();
+    pump();
   }
   function beginStroke(first = false) {
     if (disposed) return;
-    const p = P();
-    if (!p.inPlay) { // a ball comes into play in front of the start stake, beside any ball already lying there
-      let x = START.x; while (world.balls.some(o => Math.hypot(o.x - x, o.z - START.z) < 2 * R + 0.01)) x += 2 * R + 0.02;
-      world.add(p.id, x, START.z, R, MASS); p.inPlay = true;
-      const m = ballMesh(R, COLORS[p.id].hex); root.add(m); meshes[p.id] = m; syncMeshes();
-    }
-    phase = 'aim'; pull = 0; drag = 0; anim = null;
+    const p = P(); if (!p.inPlay) enter(p);
+    phase = 'aim'; step = 'aim'; pull = 0; anim = null;
     if (first || !placing) autoAim();
-    replace(); showStriker(); placeMark(); paint(); actions();
-    glide(cameraFor(body(s.turn), aim), first ? 1.1 : 0.7);
-    hud.hint(placing ? (placing.option === 'croquet' ? 'Croquet stroke: turn to choose the line, then play both balls' : 'Your ball is a mallet head away: play the continuation stroke') : 'Pull down for power, slide to aim, let go to strike');
-    refresh();
+    replace(); showStriker(); ghost(true); placeMark(); paint();
+    glide(cameraFor(body(s.turn), aim, aimDist()), first ? 1.0 : 0.7);
+    if (net) hud.attention('Your turn');
+    setStep('aim');
   }
-  function release(power, aimDelta) {
+  function release(power) {
     if (phase !== 'aim') return;
-    aim += aimDelta; drag = 0; replace(); const a = aim, v = clamp(power, 0.04, 1);
-    phase = 'swing'; pull = v; aimLine.hide(); hud.power(null); hud.actions([]); hud.hint('');
-    anim = { t: 0, a, v, hit: false };
+    replace(); const v = clamp(power, 0.04, 1);
+    phase = 'swing'; pull = v; ghost(false); aimLine.hide(); hud.power(null); hud.actions([]); hud.hint('');
+    anim = { t: 0, a: aim, v, hit: false };
   }
   function strike(a, v) {
     const b = body(s.turn), u = heading(a), sp = speedFor(v);
+    shot = { t: 'stroke', by: s.turn, a, p: v, from: { x: b.x, z: b.z } };
     world.events.length = 0; world.strike(b, u.x * sp, u.z * sp);
     phase = 'roll'; rollT = 0; struck = sp; placing = null;
   }
   function settled() {
+    if (playing) { // someone else's stroke, shown here: take their result as it stands
+      const ev = playing; playing = null; applySnap(ev.after); hud.log(ev.line); hud.toast(ev.toast); phase = 'pause';
+      clock.after(0.9, () => { if (queue.length) { phase = 'wait'; pump(); } else proceed(true); }); return;
+    }
     const name = P().name, events = netGateRuns(world.events);
     const before = P().next, turnsBefore = s.turns, r = rules.resolveStroke(s, events), again = s.turns === turnsBefore;
     const moved = world.balls.filter(b => outOfBounds(b));
@@ -198,21 +292,18 @@ export function createCroquet({ stage, hud, players, onExit }) {
     }
     syncMeshes();
     const bits = [];
-    if (r.wickets) bits.push(r.wickets === 2 ? 'Two wickets in one stroke: two more strokes' : `Through wicket ${before < 7 ? before + 1 : before}: one more stroke`);
+    if (r.wickets) bits.push(r.wickets === 2 ? 'Two wickets in one stroke: two more strokes' : `Through wicket ${wicketNo(before)}: one more stroke`);
     if (r.stake === 'turn') bits.push('Hit the turning stake: one more stroke');
     if (r.roquet !== null) bits.push(`Roquet on ${P(r.roquet).name}: two strokes`);
     for (const id of r.others) bits.push(`${P(id).name} was knocked on to the next target`);
     if (moved.length) bits.push(`${moved.map(b => P(b.id).name).join(' and ')} went off the lawn and comes back in`);
     if (s.phase === 'over') bits.push(`${P(s.winner).name} hits the finishing stake`);
     const line = `${name}: ${mph(struck)}${bits.length ? ' · ' + bits.join(' · ') : again ? ' · continuation stroke' : ' · turn over'}`;
-    hud.log(line); hud.toast(bits.length ? bits.join('. ') + '.' : (again ? 'One stroke left' : players.length === 1 ? 'Turn over. New turn: one stroke' : `${P().name} to play`));
-    paint(); placeMark();
-    if (s.phase === 'over') { phase = 'over'; showStriker(false); mark.visible = false; hud.turn(null);
-      hud.banner({ title: `${P(s.winner).name} wins!`, lines: [`All 14 wickets and both stakes in ${s.turns} turns`], actions: [{ label: 'Rematch', primary: true, onClick: rematch }, { label: 'Change game', onClick: onExit }] }); return; }
-    if (s.phase === 'croquet') { phase = 'choose'; showStriker(false); actions(); hud.hint(`You hit ${P(s.pending.ball).name}. Take the croquet stroke, or place a mallet head away.`);
-      const o = body(s.pending.ball); glide(cameraFor(o, aim), 0.7); return; }
-    phase = 'pause'; showStriker(false);
-    clock.after(r.turnOver ? 1.4 : 0.8, () => beginStroke(true));
+    const toast = bits.length ? bits.join('. ') + '.' : (again ? `${name}: one stroke left` : players.length === 1 ? 'Turn over. New turn: one stroke' : `${P().name} to play`);
+    hud.log(line); hud.toast(toast);
+    if (net) net.send({ ...shot, line, toast, after: snap() });
+    phase = 'pause'; showStriker(false); paint(); placeMark();
+    clock.after(s.phase === 'stroke' ? (r.turnOver ? 1.4 : 0.8) : 0.5, () => proceed(true));
   }
   function choose(option) {
     if (phase !== 'choose') return;
@@ -223,8 +314,33 @@ export function createCroquet({ stage, hud, players, onExit }) {
     beginStroke(false);
   }
   function rematch() {
-    hud.banner(null); clock.clear(); for (const m of meshes) if (m) root.remove(m); meshes.fill(null);
-    world = makeWorld(); s = rules.newMatch({ names: players.map(p => p.name), count: players.length }); placing = null; hud.log('New match'); beginStroke(true);
+    hud.banner(null); clock.clear(); queue.length = 0; playing = null; anim = null; for (const m of meshes) if (m) root.remove(m); meshes.fill(null);
+    world = makeWorld(); s = newGame(); placing = null; hud.log('New match'); proceed(true);
+  }
+
+  // ---- playing with people on other phones: every stroke travels as its aim, its power and the lie it left ----
+  const snap = () => ({ s: JSON.parse(JSON.stringify(s)), balls: world.balls.map(b => ({ id: b.id, x: b.x, z: b.z })) });
+  function applySnap(o) {
+    s = JSON.parse(JSON.stringify(o.s)); world = makeWorld(); placing = null;
+    meshes.forEach((m, id) => { if (m && !o.balls.some(b => b.id === id)) { root.remove(m); meshes[id] = null; } });
+    for (const b of o.balls) addBall(b.id, b.x, b.z);
+  }
+  /** Strokes arriving from the room. One at a time they are shown as they were played; a backlog is skipped to its last lie. */
+  function pump() {
+    if (disposed || !queue.length || playing || (phase !== 'wait' && phase !== 'over')) return;
+    if (queue.length > 1 || queue[0].t !== 'stroke') {
+      const all = queue.splice(0), reset = all.map(e => e.t).lastIndexOf('rematch'), last = all.filter((e, i) => i > reset && e.t === 'stroke').pop();
+      if (reset >= 0) { hud.banner(null); world = makeWorld(); s = newGame(); meshes.forEach((m, id) => { if (m) { root.remove(m); meshes[id] = null; } }); hud.log('New match'); }
+      if (last) { applySnap(last.after); hud.log(last.line); }
+      if (reset < 0 && !last) return;
+      hud.banner(null); proceed(true); return;
+    }
+    const ev = queue.shift();
+    if (ev.by !== s.turn || s.phase === 'over') { applySnap(ev.after); hud.log(ev.line); proceed(true); return; }   // out of step: take their lie
+    playing = ev; P().inPlay = true; addBall(ev.by, ev.from.x, ev.from.z); stance = { x: ev.from.x, z: ev.from.z };
+    aim = ev.a; pull = ev.p; showStriker(); ghost(false); hud.hint(`${P().name} plays`);
+    glide(cameraFor(body(ev.by), aim, 4), 0.5);
+    phase = 'swing'; anim = { t: 0, a: ev.a, v: ev.p, hit: false };
   }
 
   // ---- the frame loop ----
@@ -236,7 +352,7 @@ export function createCroquet({ stage, hud, players, onExit }) {
       let th;
       if (anim.t < TF) { const u = anim.t / TF; th = top * (1 - u * u); }
       else { if (!anim.hit) { anim.hit = true; strike(a, v); } const u = clamp((anim.t - TF) / TT, 0, 1); th = fin * (1 - (1 - u) * (1 - u)); }
-      if (figs[s.turn].root.visible) pose(th, a);
+      if (figs[s.turn].root.visible) pose(th, a);   // the striker finishes the swing where they stand; only the ball travels
       stage.invalidate();
       if (anim.t > TF + TT + 0.5) anim = null;
     }
@@ -244,36 +360,62 @@ export function createCroquet({ stage, hud, players, onExit }) {
       let n = Math.max(1, Math.round(dt / world.dt)); while (n-- > 0 && world.moving) world.step();
       for (const b of world.balls) if (Math.abs(b.x) > LAWN.half + 2.5 || b.z < -2.5 || b.z > LAWN.len + 2.5) { b.vx = b.vz = 0; b.moving = false; }
       syncMeshes(); rollT += dt;
-      const b = body(s.turn), c = cameraFor(b, headingOf(b.vx, b.vz) || aim), k = 1 - Math.pow(0.06, dt);
-      if (Math.hypot(b.vx, b.vz) > 0.3) stage.place(c.pos, c.tgt, k * 0.6); else stage.place(stage.camera.position, V3(b.x, hAt(b.x, b.z), b.z), k);
+      const b = body(s.turn), sp = Math.hypot(b.vx, b.vz), k = 1 - Math.pow(0.06, dt);
+      if (sp > 0.3) { const c = cameraFor(b, headingOf(b.vx, b.vz), 3); stage.place(c.pos, c.tgt, k * 0.6); } else stage.place(stage.camera.position, V3(b.x, hAt(b.x, b.z), b.z), k);
       stage.shadowFocus(V3(b.x, 0, b.z), 8); stage.invalidate();
       if (!world.moving || rollT > 30) { world.halt(); settled(); }
     }
   }
   const off = stage.onFrame(frame);
-  const swing = hud.swing({
+  let from = 0;
+  const drag = hud.drag({
     enabled: () => phase === 'aim',
-    onPull(p, a) { pull = p; drag = a; refresh(); },
-    onRelease(p, a) { release(p, a); },
-    onCancel() { pull = 0; drag = 0; refresh(); },
+    onStart() { from = aim; },
+    onMove(d) {
+      if (phase !== 'aim') return;   // the turn moved on under the finger
+      if (step === 'aim') { aim = from - d.dx * 80; replace(); refresh(true); }
+      else { pull = clamp(d.py / Math.min(280, d.h * 0.36), 0, 1); refresh(); }
+    },
+    onEnd(d, ok) { if (phase !== 'aim' || step !== 'power') return; if (ok && pull >= 0.06) release(pull); else { pull = 0; refresh(); } },
+    onKey(key) {
+      if (step === 'aim') {
+        if (key === 'ArrowLeft' || key === 'ArrowRight') { aim += key === 'ArrowLeft' ? 1 : -1; replace(); refresh(true); return true; }
+        if (key === 'Enter') { setStep('power'); return true; }
+      } else {
+        if (key === 'ArrowDown' || key === 'ArrowUp') { pull = clamp(pull + (key === 'ArrowDown' ? 0.05 : -0.05), 0, 1); refresh(); return true; }
+        if (key === 'Enter' && pull >= 0.06) { release(pull); return true; }
+        if (key === 'Escape') { setStep('aim'); return true; }
+      }
+      return false;
+    },
   });
-  hud.howTo([['Pull down', 'anywhere on the lawn to swing the mallet back. The further you pull, the harder the stroke.'],
-    ['Slide sideways', 'while you pull to steer. The arrows turn you; Aim points you at your next wicket.'],
+  hud.howTo([['Aim', 'Drag left or right on the lawn, or hold the arrows, to turn. Your next wicket starts in the middle of the screen; Target puts it back there.'],
+    ['Power', 'Tap Set power, then pull down and let go. The further you pull, the harder the stroke.'],
+    ['Compass and map', 'The yellow dot on the compass is your next wicket; the white needle is your aim. The map numbers the wickets in the order you still have to run them.'],
     ['Wickets', 'Run your next wicket the way the arrow points for one more stroke. Two in one stroke gives two. The turning stake gives one.'],
     ['Roquet', 'Hit another ball for two strokes: the croquet stroke with the balls touching, then one more. Or place your ball a mallet head away and play one.'],
     ['Deadness', 'You can roquet each ball once a turn. Running your next wicket lets you hit them all again.'],
     ['The lawn', 'It is graded: balls curve down the mounds and into the hollows. Hit the finishing stake after all 14 wickets to win.']]);
   hud.log(`Croquet: ${players.length} player${players.length === 1 ? '' : 's'}, nine wickets, ${ftIn(LAWN.len)} lawn`);
-  { const c = cameraFor(START, 0); stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { instant: true }); }
-  clock.after(0.2, () => beginStroke(true));
+  hud.map(drawMap, { open: true });
+  { const c = cameraFor(START, 0, 4); stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { instant: true }); }
+  clock.after(0.2, () => proceed(true));
 
   return {
-    id: 'croquet', get state() { return s; }, get phase() { return phase; }, world: () => world,
+    id: 'croquet', get state() { return s; }, get phase() { return phase; }, get step() { return step; }, get aim() { return aim; }, world: () => world,
     tick(sec) { for (let t = 0; t < sec; t += 1 / 60) { frame(1 / 60); stage.stepAnim(1 / 60); } stage.invalidate(); },
-    /** Tests: pull without a finger. */
-    pull(p, a = 0) { pull = p; drag = a; refresh(); },
-    stroke(power, aimDeg) { if (aimDeg != null) { aim = aimDeg; replace(); } release(power, 0); },
-    choose,
-    dispose() { disposed = true; off(); swing(); clock.clear(); hud.banner(null); hud.map(null); S.remove(root); },
+    /** Tests: set the power without a finger. */
+    pull(p) { if (phase !== 'aim') return; if (step !== 'power') setStep('power'); pull = p; refresh(); },
+    /** Tests: aim (degrees, or null to keep the aim) and strike. */
+    stroke(power, aimDeg) { if (aimDeg != null) { aim = aimDeg; replace(); } release(power); },
+    choose, snapshot: snap,
+    /** Strokes played on other phones, in order. */
+    remote(events) {
+      queue.push(...events);
+      // the room is ahead of this phone (it rejoined, or fell out of step): stop waiting for a stroke here and take the room's
+      if (phase === 'aim' || phase === 'choose') { ghost(false); aimLine.hide(); hud.power(null); hud.actions([]); phase = 'wait'; }
+      pump();
+    },
+    dispose() { disposed = true; ghost(false); off(); drag(); clock.clear(); hud.banner(null); hud.map(null); S.remove(root); },
   };
 }

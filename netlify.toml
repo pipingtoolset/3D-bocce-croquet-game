@@ -1,7 +1,11 @@
-# Sportifacts 3D: backyard bocce and croquet. One page, no server code.
+# Sportifacts 3D: bocce and croquet. One page, plus one function that keeps the rooms friends play in.
 [build]
   command = "npm run build"
   publish = "dist"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
 
 [build.environment]
   NODE_VERSION = "22"
@@ -31,3 +35,7 @@
   for = "/manifest.webmanifest"
   [headers.values]
     Content-Type = "application/manifest+json"
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "no-store"

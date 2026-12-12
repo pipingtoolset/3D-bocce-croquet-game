@@ -1,7 +1,7 @@
 {
   "name": "Sportifacts 3D: bocce and croquet",
   "short_name": "Sportifacts",
-  "description": "Backyard bocce and nine-wicket croquet in 3D for up to four players on one phone.",
+  "description": "Bocce and nine-wicket croquet in 3D against friends anywhere, each on your own phone.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

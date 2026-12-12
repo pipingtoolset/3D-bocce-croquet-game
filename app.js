@@ -1,101 +1,237 @@
-// Sportifacts 3D: backyard bocce and croquet. This file is the shell: the set-up screen, the on-court HUD (kept small so
-// the 3D view fills the phone), the drawers for everything secondary, and the finger gesture that plays a stroke.
+// Sportifacts 3D: bocce and croquet against friends who are somewhere else, each on their own phone.
+// This file is the shell: the home screen (start a room, join one, or share one phone), the room lobby, the on-court HUD
+// (kept small so the 3D view fills the phone), the drawer for everything secondary, and the finger gestures.
 import { Stage } from './lib/stage.js';
 import { LOOKS, LOOK_ORDER } from './lib/figure.js';
+import { api, RoomSession, saveSeat, loadSeat, clearSeat, inviteLink } from './lib/net.js';
 import { createBocce, TEAMS } from './sims/bocce/game.js';
 import { createCroquet } from './sims/croquet/game.js';
 import { COLORS } from './sims/croquet/course.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const btn = (cls, text, onClick) => { const b = el('button', cls, text); b.type = 'button'; b.onclick = onClick; return b; };
 const store = { get(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } } };
 
 export const CREDITS = { author: 'Matthew Norris', contributors: ['Coop Da Scoop', 'MegaWattMatt'] };
 const GAMES = {
-  bocce: { name: 'Bocce', blurb: 'Roll closest to the pallino. In-ball, out-ball turns, first to 11.', counts: [2, 4], countLabel: n => (n === 2 ? '1 v 1' : '2 v 2') },
-  croquet: { name: 'Croquet', blurb: 'Nine wickets on a graded lawn. Roquets, bonus strokes, first to the stake.', counts: [1, 2, 3, 4], countLabel: n => `${n} player${n === 1 ? '' : 's'}` },
+  bocce: { name: 'Bocce', blurb: 'Roll closest to the pallino. First to 11.', local: [2, 4], sizeLabel: n => (n === 2 ? '1 v 1' : '2 v 2') },
+  croquet: { name: 'Croquet', blurb: 'Nine wickets on a graded lawn. First to the stake.', local: [1, 2, 3, 4], sizeLabel: n => `${n} player${n === 1 ? '' : 's'}` },
 };
 const DEFAULT_NAMES = ['Player 1', 'Player 2', 'Player 3', 'Player 4'];
-const setup = Object.assign({ game: 'bocce', count: { bocce: 2, croquet: 2 }, players: DEFAULT_NAMES.map((name, i) => ({ name, look: LOOK_ORDER[i % LOOK_ORDER.length] })) }, store.get('sf.setup', {}));
-if (!GAMES[setup.game]) setup.game = 'bocce';
-// stored set-ups may be from an older version: repair anything missing or unknown
-setup.count = { bocce: 2, croquet: 2, ...(setup.count && typeof setup.count === 'object' ? setup.count : {}) };
-for (const id of Object.keys(GAMES)) if (!GAMES[id].counts.includes(setup.count[id])) setup.count[id] = 2;
-setup.players = DEFAULT_NAMES.map((name, i) => { const p = Array.isArray(setup.players) ? setup.players[i] : null; return { name: p && typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 14) : name, look: p && LOOKS[p.look] ? p.look : LOOK_ORDER[i % LOOK_ORDER.length] }; });
+const cleanName = (v, d) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 14) : d);
+const cleanLook = (v, i = 0) => (LOOKS[v] ? v : LOOK_ORDER[i % LOOK_ORDER.length]);
+
+// ---- what this phone remembers: who you are, the last game you picked, and the players for a shared-phone game ----
+const saved = store.get('sf.setup', {}) || {};
+const setup = {
+  game: GAMES[saved.game] ? saved.game : 'bocce',
+  bocceSize: saved.bocceSize === 4 ? 4 : 2,
+  count: { bocce: 2, croquet: 2, ...(saved.count && typeof saved.count === 'object' ? saved.count : {}) },
+  players: DEFAULT_NAMES.map((name, i) => { const p = Array.isArray(saved.players) ? saved.players[i] : null; return { name: cleanName(p && p.name, ''), look: cleanLook(p && p.look, i) }; }),
+  sharing: saved.sharing === true,
+};
+for (const id of Object.keys(GAMES)) if (!GAMES[id].local.includes(setup.count[id])) setup.count[id] = 2;
+const save = () => store.set('sf.setup', setup);
+const me = () => ({ name: cleanName(setup.players[0].name, ''), look: setup.players[0].look });   // a blank name is filled in by the room: Player 1, Player 2, ...
 
 const home = $('#home'), play = $('#play'), host = $('#stage');
 let stage = null, game = null;
+/** The room this phone is in: { session, code, seat, token, room } */
+let online = null, pending = [], notice = '', busy = false, gone = '';
+let joinCode = (new URLSearchParams(location.search).get('join') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+if (joinCode.length !== 5) joinCode = '';
 
-// ---------------------------------------------------------------- set-up screen
-function renderHome() {
-  const g = GAMES[setup.game], n = setup.count[setup.game], first = LOOKS[setup.players[0].look] || LOOKS[LOOK_ORDER[0]];
-  // the page is rebuilt on every choice: keep the reader's place and the keyboard focus
-  const y = window.scrollY, focusAt = [...home.querySelectorAll('button,input')].indexOf(document.activeElement);
-  home.textContent = '';
-  const hero = el('section', 'hero');
-  const copy = el('div', 'hero-copy');
-  copy.append(el('p', 'eyebrow', 'Backyard games in 3D'));
-  const h1 = el('h1'); h1.append('Bocce & croquet.', el('br'), 'Pass the phone.'); copy.append(h1);
-  copy.append(el('p', 'lede', 'Two full lawn games for up to four players on one phone: pull back, aim, let go.'));
-  const pic = el('img', 'hero-pic'); pic.src = `art/players/${first.id}-hero.webp`; pic.alt = `${setup.players[0].name}'s player`; pic.width = 600; pic.height = 800;
-  hero.append(copy, pic); home.append(hero);
-
-  const gs = el('section', 'block'); gs.append(el('h2', null, 'Choose a game'));
-  const grid = el('div', 'games'); grid.setAttribute('role', 'radiogroup'); grid.setAttribute('aria-label', 'Choose a game');
-  for (const id of Object.keys(GAMES)) {
-    const b = el('button', 'game'); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(id === setup.game));
-    b.append(el('b', null, GAMES[id].name), el('span', null, GAMES[id].blurb));
-    b.onclick = () => { setup.game = id; save(); renderHome(); };
-    grid.append(b);
-  }
-  gs.append(grid); home.append(gs);
-
-  const ps = el('section', 'block'); ps.append(el('h2', null, 'Players'));
-  const seg = el('div', 'seg'); seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', 'How many players');
-  for (const c of g.counts) { const b = el('button', null, g.countLabel(c)); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(c === n)); b.onclick = () => { setup.count[setup.game] = c; save(); renderHome(); }; seg.append(b); }
-  ps.append(seg);
-  const list = el('div', 'players');
-  for (let i = 0; i < n; i++) {
-    const p = setup.players[i], row = el('div', 'player');
-    const color = setup.game === 'bocce' ? TEAMS[i % 2] : COLORS[i];
-    const dot = el('span', 'dot'); dot.style.background = color.hex; dot.title = color.name;
-    const name = el('input'); name.type = 'text'; name.maxLength = 14; name.value = p.name; name.setAttribute('aria-label', `Player ${i + 1} name`); name.autocomplete = 'off';
-    name.oninput = () => { p.name = name.value.trim() || DEFAULT_NAMES[i]; save(); };
-    const tag = el('span', 'side', setup.game === 'bocce' ? (n === 4 ? `${color.name} team` : color.name) : color.name);
-    const looks = el('div', 'looks'); looks.setAttribute('role', 'radiogroup'); looks.setAttribute('aria-label', `Player ${i + 1} character`);
-    for (const id of LOOK_ORDER) {
-      const b = el('button', 'look'); b.type = 'button'; b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(id === p.look)); b.setAttribute('aria-label', LOOKS[id].name);
-      const im = el('img'); im.src = `art/players/${id}-card.webp`; im.alt = ''; im.width = 420; im.height = 560; im.loading = 'lazy'; b.append(im);
-      b.onclick = () => { p.look = id; save(); renderHome(); };
-      looks.append(b);
-    }
-    const top = el('div', 'player-top'); top.append(dot, name, tag);
-    row.append(top, looks); list.append(row);
-  }
-  ps.append(list); home.append(ps);
-
-  const foot = el('footer', 'credits');
-  foot.append(el('span', null, `Created by ${CREDITS.author}. Contributors: ${CREDITS.contributors.join(', ')}.`));
-  home.append(foot);
-
-  const go = el('div', 'go'); const b = el('button', 'cta', `Play ${g.name.toLowerCase()}`); b.type = 'button'; b.onclick = start; go.append(b); home.append(go);
+// ---------------------------------------------------------------- home
+function keepPlace(render) { // the page is rebuilt on every choice: keep the reader's place and the keyboard focus
+  const y = window.scrollY, at = [...home.querySelectorAll('button,input,summary')].indexOf(document.activeElement);
+  home.textContent = ''; render();
   window.scrollTo(0, y);
-  if (focusAt >= 0) { const f = home.querySelectorAll('button,input')[focusAt]; if (f) f.focus({ preventScroll: true }); }
+  if (at >= 0) { const f = home.querySelectorAll('button,input,summary')[at]; if (f) f.focus({ preventScroll: true }); }
 }
-function save() { store.set('sf.setup', setup); }
+function lookPicker(p, label, onPick) {
+  const looks = el('div', 'looks'); looks.setAttribute('role', 'radiogroup'); looks.setAttribute('aria-label', label);
+  for (const id of LOOK_ORDER) {
+    const b = btn('look', null, () => { p.look = id; save(); onPick(); }); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(id === p.look)); b.setAttribute('aria-label', LOOKS[id].name);
+    const im = el('img'); im.src = `art/players/${id}-card.webp`; im.alt = ''; im.width = 420; im.height = 560; im.loading = 'lazy'; b.append(im);
+    looks.append(b);
+  }
+  return looks;
+}
+function nameInput(p, label, placeholder) {
+  const name = el('input'); name.type = 'text'; name.maxLength = 14; name.value = p.name; name.placeholder = placeholder; name.setAttribute('aria-label', label); name.autocomplete = 'off'; name.enterKeyHint = 'done';
+  name.oninput = () => { p.name = name.value.slice(0, 14); save(); };
+  return name;
+}
+const creditsLine = () => `Created by ${CREDITS.author}. Contributors: ${CREDITS.contributors.join(', ')}.`;
+const radio = (b, on) => { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(on)); return b; };
+
+function renderHome() {
+  if (online) return renderLobby();
+  keepPlace(() => {
+    const g = GAMES[setup.game];
+    const hero = el('section', 'hero'), copy = el('div', 'hero-copy');
+    const h1 = el('h1'); h1.append('Bocce and croquet with friends, wherever they are.'); copy.append(h1);
+    copy.append(el('p', 'lede', 'Everyone plays from their own phone. Start a game, text the link, and take your turns from the couch, the porch or three states away.'));
+    const pic = el('img', 'hero-pic'); pic.src = `art/players/${setup.players[0].look}-hero.webp`; pic.alt = ''; pic.width = 600; pic.height = 800;
+    hero.append(copy, pic); home.append(hero);
+
+    const you = el('section', 'block'); you.append(el('h2', null, 'You'));
+    const card = el('div', 'player'); card.append(nameInput(setup.players[0], 'Your name', 'Your name'), lookPicker(setup.players[0], 'Your player', renderHome)); you.append(card); home.append(you);
+
+    if (joinCode) {
+      const j = el('section', 'block'); j.append(el('h2', null, `You are invited to room ${joinCode}`));
+      j.append(el('p', 'muted', 'Pick your name and player above, then join. The match starts when the host is ready.'));
+      j.append(btn('link', 'Not joining? Start your own game instead', () => { joinCode = ''; history.replaceState(null, '', location.pathname); notice = ''; renderHome(); }));
+      home.append(j);
+    } else {
+      const gs = el('section', 'block'); gs.append(el('h2', null, 'Game'));
+      const grid = el('div', 'games'); grid.setAttribute('role', 'radiogroup'); grid.setAttribute('aria-label', 'Choose a game');
+      for (const id of Object.keys(GAMES)) {
+        const b = radio(btn('game', null, () => { setup.game = id; save(); renderHome(); }), id === setup.game);
+        b.append(el('b', null, GAMES[id].name), el('span', null, GAMES[id].blurb)); grid.append(b);
+      }
+      gs.append(grid);
+      if (setup.game === 'bocce') {
+        const seg = el('div', 'seg'); seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', 'Teams');
+        for (const n of [2, 4]) seg.append(radio(btn(null, n === 2 ? '1 v 1, two phones' : '2 v 2, four phones', () => { setup.bocceSize = n; save(); renderHome(); }), n === setup.bocceSize));
+        gs.append(seg);
+      } else gs.append(el('p', 'muted', 'Two to four players. Start once everyone you invited has joined.'));
+      home.append(gs);
+
+      const js = el('section', 'block'); js.append(el('h2', null, 'Got a code from a friend?'));
+      const row = el('form', 'join'); const code = el('input'); code.type = 'text'; code.maxLength = 5; code.placeholder = 'ABCDE'; code.setAttribute('aria-label', 'Room code'); code.autocapitalize = 'characters'; code.autocomplete = 'off'; code.spellcheck = false;
+      const go = el('button', 'act', 'Join'); go.type = 'submit';
+      row.onsubmit = e => { e.preventDefault(); const c = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (c.length === 5) joinRoom(c); else { notice = 'A room code is five letters and numbers.'; renderHome(); } };
+      row.append(code, go); js.append(row); home.append(js);
+
+      // same place, one phone: still here, but not the main way to play
+      const d = el('details', 'block same'); d.open = setup.sharing; d.ontoggle = () => { if (setup.sharing !== d.open) { setup.sharing = d.open; save(); } };
+      d.append(el('summary', null, 'All in the same place? Share this phone'));
+      const n = setup.count[setup.game], seg = el('div', 'seg'); seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', 'How many players');
+      for (const c of g.local) seg.append(radio(btn(null, g.sizeLabel(c), () => { setup.count[setup.game] = c; save(); renderHome(); }), c === n));
+      d.append(seg);
+      const list = el('div', 'players');
+      for (let i = 1; i < n; i++) {
+        const p = setup.players[i], color = setup.game === 'bocce' ? TEAMS[i % 2] : COLORS[i], rowP = el('div', 'player'), top = el('div', 'player-top');
+        const dot = el('span', 'dot'); dot.style.background = color.hex;
+        top.append(dot, nameInput(p, `Player ${i + 1} name`, DEFAULT_NAMES[i]), el('span', 'side', color.name)); rowP.append(top, lookPicker(p, `Player ${i + 1} character`, renderHome)); list.append(rowP);
+      }
+      d.append(list, btn('act wide', `Play ${g.name.toLowerCase()} on this phone`, startLocal)); home.append(d);
+    }
+    if (notice) { const p = el('p', 'notice', notice); p.setAttribute('role', 'alert'); home.append(p); }
+    const foot = el('footer', 'credits'); foot.append(el('span', null, creditsLine())); home.append(foot);
+    const bar = el('div', 'go'), cta = btn('cta', busy ? 'One moment' : joinCode ? `Join room ${joinCode}` : `Start ${g.name.toLowerCase()} and invite friends`, () => (joinCode ? joinRoom(joinCode) : createRoom()));
+    cta.disabled = busy; bar.append(cta); home.append(bar);
+  });
+}
+
+// ---------------------------------------------------------------- rooms: friends on their own phones
+const WHY = { 'no-room': 'That room has closed or the code is wrong.', full: 'That room is already full.', started: 'That match has already started.', network: 'No connection. Check your signal and try again.', 'not-ready': 'Waiting for every seat to fill.' };
+const sayWhy = err => WHY[err && err.code] || 'That did not work. Try again in a moment.';
+async function createRoom() {
+  if (busy) return; busy = true; notice = ''; renderHome();
+  try { const seats = setup.game === 'bocce' ? setup.bocceSize : 4; const r = await api.create({ game: setup.game, seats, ...me() }); busy = false; enterRoom(r); }
+  catch (err) { notice = sayWhy(err); }
+  busy = false; if (!game) renderHome();
+}
+async function joinRoom(code) {
+  if (busy) return; busy = true; notice = ''; renderHome();
+  try { const r = await api.join({ code, ...me() }); busy = false; if (joinCode) { joinCode = ''; history.replaceState(null, '', location.pathname); } enterRoom(r); }
+  catch (err) { notice = sayWhy(err); }
+  busy = false; if (!game) renderHome();
+}
+function enterRoom({ code, seat, token, room }) {
+  saveSeat({ code, seat, token }); pending = []; gone = '';
+  const session = new RoomSession({ code, seat, token,
+    onRoom(r) { if (!online) return; online.room = r; if (r.started && !game) startOnline(); else if (!game) renderLobby(); },
+    onEvents(events) {
+      // someone closing the match is the shell's business; everything else is a move for the game
+      const moves = events.filter(e => e.t !== 'left');
+      const left = events.find(e => e.t === 'left');
+      if (left && online) gone = (online.room.players.find(p => p.seat === left.seat) || {}).name || 'A player';
+      if (moves.length) { if (game) game.remote(moves); else pending.push(...moves); }
+      if (left && gone && game) { hud.log(`${gone} left the match`); hud.banner(null); }   // hud.banner shows who left for as long as that is true
+    },
+    onError(err) { if (!online) return; if (err && err.code === 'no-room') leaveRoom('That room has closed.'); else if (game && err && err.code === 'network') hud.toast('Connection lost. Trying again.'); } });
+  online = { session, code, seat, token, room };
+  session.start();
+  if (room && room.started) startOnline();
+}
+function leaveRoom(why = '') {
+  if (online) {
+    const o = online, ev = { t: 'left' };
+    // walking out of a match (finished or not): tell the others, so they are not left waiting for a turn or a rematch that will not come
+    const tell = (n = 0) => o.session.send(ev).catch(err => { if (err && err.code !== 'no-room' && err.code !== 'bad-token' && n < 5) setTimeout(() => tell(n + 1), 1500); });
+    if (gone) { /* the match is already over for everyone */ } else if (o.room && o.room.started) tell();
+    else api.leave({ code: o.code, token: o.token }).then(r => { if (r && r.left === false) tell(); }, () => {});   // before the start: give the seat back (if the host started in the meantime, say so instead)
+    o.session.stop();
+  }
+  online = null; pending = []; gone = ''; clearSeat(); notice = why;
+  if (game) quit(); else renderHome();
+}
+function renderLobby() {
+  const { room, code, seat } = online, g = GAMES[room.game], hostName = (room.players.find(p => p.seat === 0) || {}).name || 'the host';
+  const need = room.game === 'bocce' ? room.seats : 2, ready = room.players.length >= need;
+  keepPlace(() => {
+    const top = el('section', 'lobby');
+    top.append(el('h1', null, `${g.name} room`));
+    const c = el('p', 'code', code); c.setAttribute('aria-label', `Room code ${code.split('').join(' ')}`); top.append(c);
+    top.append(el('p', 'lede', seat === 0 ? 'Text this link to the people you want to play. They tap it, pick a player and they are in.' : `You are in. ${hostName} starts the match.`));
+    const link = inviteLink(code);
+    top.append(btn('act wide', 'Send the invite', async () => {
+      const text = `Play ${g.name.toLowerCase()} with me on Sportifacts. Room ${code}:`;
+      try { if (navigator.share) { await navigator.share({ title: 'Sportifacts 3D', text, url: link }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
+      try { await navigator.clipboard.writeText(`${text} ${link}`); notice = 'Invite copied. Paste it into a text.'; } catch { notice = `Share this link: ${link}`; }
+      if (online && !game) renderLobby();
+    }));
+    top.append(el('p', 'muted link-text', link));
+    home.append(top);
+    const seats = el('section', 'block'); seats.append(el('h2', null, room.game === 'bocce' ? `Players (${room.players.length} of ${room.seats})` : `Players (${room.players.length}, up to 4)`));
+    const list = el('div', 'rows');
+    for (let i = 0; i < room.seats; i++) {
+      const p = room.players.find(q => q.seat === i), color = room.game === 'bocce' ? TEAMS[i % 2] : COLORS[i], row = el('div', 'row'), dot = el('span', 'dot'); dot.style.background = color.hex;
+      row.append(dot, el('b', null, p ? p.name : 'Open seat'), el('span', null, p ? [color.name, p.seat === seat ? 'you' : '', p.seat === 0 ? 'host' : ''].filter(Boolean).join(', ') : 'waiting for a friend'));
+      if (!p) row.classList.add('open');
+      list.append(row);
+    }
+    seats.append(list); home.append(seats);
+    if (notice) { const p = el('p', 'notice', notice); p.setAttribute('role', 'status'); home.append(p); }
+    home.append(btn('link', 'Leave this room', () => leaveRoom()));
+    const bar = el('div', 'go');
+    const label = seat !== 0 ? `Waiting for ${hostName} to start` : ready ? 'Start the match' : room.game === 'bocce' ? `Waiting for ${room.seats - room.players.length} more` : 'Waiting for a friend to join';
+    const b = btn('cta', label, startRoom); b.disabled = seat !== 0 || !ready || busy; bar.append(b); home.append(bar);
+  });
+}
+async function startRoom() {
+  if (busy || !online || online.seat !== 0) return; busy = true;
+  try { const r = await api.start({ code: online.code, token: online.token }); busy = false; if (online) { online.room = r.room; if (!game) startOnline(); } }
+  catch (err) { notice = sayWhy(err); busy = false; if (online && !game) renderLobby(); }
+}
+/** A move made on this phone goes to the room; a dropped connection is retried, a move the room has moved past is dropped. */
+function sendMove(event, tries = 0) {
+  if (!online) return;
+  const o = online;
+  o.session.send(event).catch(err => {
+    if (online !== o) return;
+    if (err && err.code === 'stale') { hud.toast('Out of step with the room. Catching up.'); return; }
+    if (tries < 40) setTimeout(() => sendMove(event, tries + 1), 2000); else hud.toast('Could not reach the room.');
+  });
+}
 
 // ---------------------------------------------------------------- the on-court HUD
 const ui = { turn: $('#turn'), score: $('#score'), hint: $('#hint'), toast: $('#toast'), actions: $('#actions'), power: $('#power'), powerFill: $('#power i'), powerText: $('#power span'),
   banner: $('#banner'), drawer: $('#drawer'), drawerBody: $('#drawer-body'), more: $('#btn-more'), map: $('#map'), mapBtn: $('#btn-map') };
-const data = { howTo: [], stats: [], log: [], mapDraw: null, mapOn: false };
-let toastTimer = 0, holdTimer = 0;
+const data = { howTo: [], stats: [], log: [], mapDraw: null, mapOn: false, sub: '' };
+const TITLE = document.title;
+let toastTimer = 0, holdTimer = 0, drawerOpen = null;
+const typing = e => e.target instanceof HTMLElement && !!e.target.closest('button,input,summary');
 
 const hud = {
   turn(t) { ui.turn.hidden = !t; if (!t) return; ui.turn.textContent = ''; const d = el('span', 'dot'); d.style.background = t.color; ui.turn.append(d, el('b', null, t.name), el('span', null, t.detail)); },
   score(items, sub) {
     ui.score.textContent = '';
     for (const it of items) { const c = el('span', 'chip'); c.style.setProperty('--c', it.color); c.append(el('i'), el('span', 'chip-name', it.name), el('b', null, String(it.value))); if (it.sub) c.append(el('small', null, it.sub)); ui.score.append(c); }
-    ui.score.title = sub || '';
     data.sub = sub || '';
   },
   hint(text) { ui.hint.textContent = text || ''; ui.hint.hidden = !text; },
@@ -103,7 +239,13 @@ const hud = {
   log(text) { data.log.unshift(text); if (data.log.length > 60) data.log.pop(); if (drawerOpen === 'log') openDrawer('log'); },
   stats(sections) { data.stats = sections; if (drawerOpen === 'scores') openDrawer('scores'); },
   howTo(list) { data.howTo = list; },
-  map(draw) { data.mapDraw = draw; ui.mapBtn.hidden = !draw; if (!draw) { data.mapOn = false; ui.map.hidden = true; ui.mapBtn.setAttribute('aria-pressed', 'false'); } else if (data.mapOn) paintMap(); },
+  /** A plan the game draws itself: draw(context, width, height). */
+  map(draw, opts) {
+    data.mapDraw = draw; ui.mapBtn.hidden = !draw;
+    if (!draw) { data.mapOn = false; ui.map.hidden = true; ui.mapBtn.setAttribute('aria-pressed', 'false'); return; }
+    if (opts && opts.open) { data.mapOn = true; ui.map.hidden = false; ui.mapBtn.setAttribute('aria-pressed', 'true'); }
+    if (data.mapOn) paintMap();
+  },
   actions(list) {
     clearInterval(holdTimer);   // a held button may be about to disappear
     if (list.some(a => a.primary)) closeDrawer();   // a choice is waiting: do not leave it hidden behind the drawer
@@ -121,44 +263,62 @@ const hud = {
   },
   power(p) { ui.power.hidden = !p; if (!p) return; ui.powerFill.style.width = `${Math.round(p.value * 100)}%`; ui.powerText.textContent = p.text; },
   banner(b) {
+    // once someone has left an online match that is the one thing to say, whatever the game asks for
+    if (gone) b = { title: `${gone} left the match`, lines: ['The match cannot go on without them.'], actions: [{ label: 'Back to the start', primary: true, onClick: () => leaveRoom() }] };
     ui.banner.hidden = !b; ui.banner.textContent = ''; if (!b) return;
     closeDrawer();
     const box = el('div', 'banner-box'); box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-label', b.title);
     box.append(el('h2', null, b.title)); for (const l of b.lines || []) box.append(el('p', null, l));
-    const row = el('div', 'banner-actions'); for (const a of b.actions || []) { const btn = el('button', a.primary ? 'cta' : 'act', a.label); btn.type = 'button'; btn.onclick = a.onClick; row.append(btn); }
+    const row = el('div', 'banner-actions'); for (const a of b.actions || []) row.append(btn(a.primary ? 'cta' : 'act', a.label, a.onClick));
     box.append(row); ui.banner.append(box); const f = $('button', box); if (f) f.focus({ preventScroll: true });
   },
-  /** The stroke gesture on the 3D view: press, pull down for power, slide sideways to steer, let go. Returns a function that removes it. */
-  swing(h) {
-    let on = null, keyPower = 0;
-    // keyboard: Down and Up set the power, Enter or Space plays the stroke, Escape cancels
-    const key = e => {
-      if (!h.enabled() || drawerOpen || !ui.banner.hidden || (e.target instanceof HTMLElement && e.target.closest('button,input'))) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { keyPower = Math.min(1, Math.max(0, keyPower + (e.key === 'ArrowDown' ? 0.05 : -0.05))); h.onPull(keyPower, 0); e.preventDefault(); }
-      else if ((e.key === 'Enter' || e.key === ' ') && keyPower >= 0.06) { const p = keyPower; keyPower = 0; h.onRelease(p, 0); e.preventDefault(); }
-      else if (e.key === 'Escape' && keyPower) { keyPower = 0; h.onCancel(); }
-    };
-    document.addEventListener('keydown', key);
-    const down = e => { if (on || drawerOpen || !h.enabled() || (e.pointerType === 'mouse' && e.button !== 0)) return; keyPower = 0; on = { id: e.pointerId, x: e.clientX, y: e.clientY, p: 0, a: 0 }; try { host.setPointerCapture(e.pointerId); } catch { /* not capturable */ } e.preventDefault(); };
-    const move = e => {
-      if (!on || e.pointerId !== on.id) return;
-      const span = Math.min(280, host.clientHeight * 0.36);
-      on.p = Math.min(1, Math.max(0, (e.clientY - on.y) / span)); on.a = Math.max(-22, Math.min(22, (e.clientX - on.x) / host.clientWidth * 60));
-      h.onPull(on.p, on.a); e.preventDefault();
-    };
-    const up = e => { if (!on || e.pointerId !== on.id) return; const o = on; on = null; try { host.releasePointerCapture(e.pointerId); } catch { /* already released */ } if (e.type === 'pointerup' && o.p >= 0.06) h.onRelease(o.p, o.a); else h.onCancel(); };
-    host.addEventListener('pointerdown', down); host.addEventListener('pointermove', move); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
+  /** It is this phone's turn: say so even if the player has looked away. */
+  attention(text) {
+    if (!document.hidden) return;
+    document.title = `${text} | Sportifacts`;
+    try { if (navigator.vibrate) navigator.vibrate(120); } catch { /* not allowed */ }
+  },
+  /**
+   * A finger on the 3D view. h.onMove gets { dx, dy } as fractions of the view and { px, py } in pixels, with the view's w and h.
+   * h.onEnd(d, released) ends it; h.onKey(key) is the keyboard's way in. Returns a function that removes it all.
+   */
+  drag(h) {
+    let on = null;
+    const at = e => ({ dx: (e.clientX - on.x) / host.clientWidth, dy: (e.clientY - on.y) / host.clientHeight, px: e.clientX - on.x, py: e.clientY - on.y, w: host.clientWidth, h: host.clientHeight });
+    const key = e => { if (!h.onKey || !h.enabled() || drawerOpen || !ui.banner.hidden || typing(e)) return; if (h.onKey(e.key)) e.preventDefault(); };
+    const down = e => { if (on || drawerOpen || !h.enabled() || (e.pointerType === 'mouse' && e.button !== 0)) return; on = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { host.setPointerCapture(e.pointerId); } catch { /* not capturable */ } if (h.onStart) h.onStart(); e.preventDefault(); };
+    const move = e => { if (!on || e.pointerId !== on.id) return; h.onMove(at(e)); e.preventDefault(); };
+    const up = e => { if (!on || e.pointerId !== on.id) return; const d = at(e); on = null; try { host.releasePointerCapture(e.pointerId); } catch { /* already released */ } h.onEnd(d, e.type === 'pointerup'); };
+    document.addEventListener('keydown', key); host.addEventListener('pointerdown', down); host.addEventListener('pointermove', move); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
     return () => { document.removeEventListener('keydown', key); host.removeEventListener('pointerdown', down); host.removeEventListener('pointermove', move); host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up); };
   },
+  /** One gesture for a whole stroke: pull down for power, slide sideways to steer, let go. */
+  swing(h) {
+    let p = 0, a = 0, keyPower = 0;
+    return hud.drag({ enabled: h.enabled,
+      onStart() { p = 0; a = 0; keyPower = 0; },
+      onMove(d) { p = Math.min(1, Math.max(0, d.py / Math.min(280, d.h * 0.36))); a = Math.max(-22, Math.min(22, d.dx * 60)); h.onPull(p, a); },
+      onEnd(d, released) { if (released && p >= 0.06) h.onRelease(p, a); else h.onCancel(); },
+      onKey(k) {
+        if (k === 'ArrowDown' || k === 'ArrowUp') { keyPower = Math.min(1, Math.max(0, keyPower + (k === 'ArrowDown' ? 0.05 : -0.05))); h.onPull(keyPower, 0); return true; }
+        if ((k === 'Enter' || k === ' ') && keyPower >= 0.06) { const v = keyPower; keyPower = 0; h.onRelease(v, 0); return true; }
+        if (k === 'Escape' && keyPower) { keyPower = 0; h.onCancel(); return true; }
+        return false;
+      } });
+  },
 };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) document.title = TITLE; });
 
-// ---- drawers: everything secondary is one tap away and hidden until asked for ----
-let drawerOpen = null;
+// ---- the drawer: everything secondary is one tap away and hidden until asked for ----
 function openDrawer(kind) {
   drawerOpen = kind; ui.drawer.hidden = false; ui.drawerBody.textContent = '';
   ui.more.setAttribute('aria-expanded', 'true');
   for (const b of document.querySelectorAll('[data-drawer]')) b.setAttribute('aria-selected', String(b.dataset.drawer === kind));
-  if (kind === 'how') { const ol = el('ol', 'how'); for (const [a, b] of data.howTo) { const li = el('li'); li.append(el('b', null, a + ' '), b); ol.append(li); } ui.drawerBody.append(ol); ui.drawerBody.append(el('p', 'muted', 'With a keyboard: Down and Up set the power, Enter plays the stroke.')); ui.drawerBody.append(el('p', 'credits', `Created by ${CREDITS.author}. Contributors: ${CREDITS.contributors.join(', ')}.`)); }
+  if (kind === 'how') {
+    const ol = el('ol', 'how'); for (const [a, b] of data.howTo) { const li = el('li'); li.append(el('b', null, a + ' '), b); ol.append(li); } ui.drawerBody.append(ol);
+    if (online) ui.drawerBody.append(el('p', 'muted', `Room ${online.code}. Everyone takes their turn on their own phone, and you see each one as it was played.`));
+    ui.drawerBody.append(el('p', 'credits', creditsLine()));
+  }
   if (kind === 'scores') {
     if (data.sub) ui.drawerBody.append(el('p', 'muted', data.sub));
     for (const s of data.stats) { ui.drawerBody.append(el('h3', null, s.title)); const t = el('div', 'rows'); for (const r of s.rows) { const row = el('div', 'row'); const d = el('span', 'dot'); d.style.background = r.color; row.append(d, el('b', null, r.name)); for (const c of r.cells) if (c) row.append(el('span', null, c)); t.append(row); } ui.drawerBody.append(t); }
@@ -170,24 +330,39 @@ for (const b of document.querySelectorAll('[data-drawer]')) b.onclick = () => op
 ui.more.onclick = () => (drawerOpen ? closeDrawer() : openDrawer('scores'));
 $('#drawer-close').onclick = closeDrawer;
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawerOpen) closeDrawer(); });
-function paintMap() { const c = ui.map, r = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight; c.width = w * r; c.height = h * r; const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); if (data.mapDraw) data.mapDraw(g, w, h); }
+function paintMap() {
+  const c = ui.map, r = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); if (data.mapDraw) data.mapDraw(g, w, h);
+}
 ui.mapBtn.onclick = () => { data.mapOn = !data.mapOn; ui.map.hidden = !data.mapOn; ui.mapBtn.setAttribute('aria-pressed', String(data.mapOn)); if (data.mapOn) paintMap(); };
-$('#btn-quit').onclick = () => { if (!game || game.phase === 'over' || confirm('Leave this match?')) quit(); };
+const leaving = () => !game || gone || game.phase === 'over' || confirm(online ? 'Leave this match? The others cannot finish it without you.' : 'Leave this match?');
+const exit = () => (online ? leaveRoom() : quit());
+$('#btn-quit').onclick = () => { if (leaving()) exit(); };
 
 // ---------------------------------------------------------------- start and stop a match
-function start() {
-  const n = setup.count[setup.game], players = setup.players.slice(0, n).map(p => ({ name: p.name, look: p.look }));
+function begin(kind, players, net) {
   home.hidden = true; play.hidden = false; document.documentElement.classList.add('playing'); window.scrollTo(0, 0);
-  if (!stage) stage = new Stage(host, { onDemand: true, label: '3D view of the game. Pull down on it to play a stroke.' });
+  if (!stage) stage = new Stage(host, { onDemand: true, label: '3D view of the game. Drag on it to aim and to play a stroke.' });
   stage.show(); stage.resize();
   data.log = []; data.stats = []; hud.banner(null); hud.map(null); closeDrawer(); ui.toast.hidden = true;
-  game = setup.game === 'bocce' ? createBocce({ stage, hud, players, mode: n, onExit: quit }) : createCroquet({ stage, hud, players, onExit: quit });
+  const o = { stage, hud, players, net, onExit: exit };
+  game = kind === 'bocce' ? createBocce({ ...o, mode: players.length >= 4 ? 4 : 2 }) : createCroquet(o);
   window.__game = game;
   if (location.hash !== '#play') history.pushState(null, '', '#play');
 }
+function startLocal() {
+  const n = setup.count[setup.game];
+  begin(setup.game, setup.players.slice(0, n).map((p, i) => ({ name: cleanName(p.name, DEFAULT_NAMES[i]), look: p.look })), null);
+}
+function startOnline() {
+  const { room, seat } = online, players = room.players.slice().sort((a, b) => a.seat - b.seat).map((p, i) => ({ name: cleanName(p.name, DEFAULT_NAMES[i]), look: cleanLook(p.look, i) }));
+  begin(room.game, players, { mine: [seat], send: sendMove });
+  if (pending.length) game.remote(pending.splice(0));
+}
 function quit() {
   if (game) { game.dispose(); game = null; window.__game = null; }
-  hud.actions([]); hud.power(null); hud.hint(''); hud.turn(null); closeDrawer();
+  hud.actions([]); hud.power(null); hud.hint(''); hud.turn(null); closeDrawer(); document.title = TITLE;
   play.hidden = true; home.hidden = false; document.documentElement.classList.remove('playing');
   if (location.hash === '#play') history.replaceState(null, '', location.pathname + location.search);
   renderHome();
@@ -195,7 +370,20 @@ function quit() {
 window.addEventListener('popstate', () => {
   if (!game || location.hash === '#play') return;
   // the Back button or a back swipe in the middle of a match: ask first, as the close button does
-  if (game.phase === 'over' || confirm('Leave this match?')) quit(); else history.pushState(null, '', '#play');
+  if (leaving()) exit(); else history.pushState(null, '', '#play');
 });
 if (location.hash === '#play') history.replaceState(null, '', location.pathname + location.search);
-renderHome();
+
+// back on the page with a room still open on this phone: walk straight back into it
+const seatSaved = loadSeat();
+if (seatSaved && joinCode === seatSaved.code) { joinCode = ''; history.replaceState(null, '', location.pathname); }   // the invite to the room this phone is already in
+function rejoin(tries = 0) {
+  if (online || game || !loadSeat()) return;
+  home.textContent = '';
+  const box = el('section', 'lobby'); box.append(el('h1', null, tries ? 'Reconnecting to your match' : 'Finding your match'), el('p', 'lede', tries ? 'No connection yet. Trying again every few seconds.' : `Room ${seatSaved.code}`));
+  box.append(btn('link', 'Forget this match and start over', () => { clearSeat(); renderHome(); })); home.append(box);
+  api.poll(seatSaved.code, 0).then(
+    r => { if (online || game || !loadSeat()) return; enterRoom({ ...seatSaved, room: r.room }); if (!game) renderHome(); },
+    err => { if (online || game || !loadSeat()) return; if (err && err.code === 'no-room') { clearSeat(); notice = 'That match has closed.'; renderHome(); } else setTimeout(() => rejoin(tries + 1), 3000); });
+}
+if (seatSaved && !joinCode) rejoin(); else renderHome();
