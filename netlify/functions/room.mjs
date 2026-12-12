@@ -1,5 +1,6 @@
 // Online-room backend for the two-phone games. All logic lives in handle(),
 // which takes a tiny store adapter so tests can run it in memory.
+import { webcrypto as crypto } from 'node:crypto';   // not a global on every Node runtime Netlify may pick
 import { getStore } from '@netlify/blobs';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
