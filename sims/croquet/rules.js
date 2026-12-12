@@ -13,7 +13,20 @@ import { SEQ, COLORS } from './course.js';
 export function newMatch({ names = [], count = names.length || 2 } = {}) {
   const n = Math.min(4, Math.max(1, count));
   return { players: Array.from({ length: n }, (_, i) => ({ id: i, name: names[i] || COLORS[i].name, color: COLORS[i].name, next: 0, inPlay: false, finished: false })),
-    turn: 0, strokes: 1, dead: [], phase: 'stroke', pending: null, croquetShot: false, croquetBall: null, winner: null, turns: 1, strokesPlayed: 0 };
+    turn: 0, strokes: 1, dead: [], phase: 'stroke', pending: null, croquetShot: false, croquetBall: null, winner: null, turns: 1, strokesPlayed: 0,
+    doubles: n === 4, round: 1, winSide: null };
+}
+// Doubles (4 players): Blue and Black against Red and Yellow. A side wins when both its balls are home; a ball that gets
+// home first is out of play and its player's turns are skipped.
+export const SIDES = [[0, 2], [1, 3]];
+export const sideOf = (s, id) => (s.doubles ? id % 2 : null);
+export const sideName = (s, side) => SIDES[side].map(i => COLORS[i].name).join(' & ');
+/** Wickets-run table, best first (stable by id): sides in doubles, players otherwise. */
+export function standings(s) {
+  const rows = s.doubles
+    ? SIDES.map((ids, side) => ({ side, ids: [...ids], name: sideName(s, side), wickets: ids.reduce((a, i) => a + wicketsRun(s.players[i]), 0), home: ids.filter(i => s.players[i].finished).length }))
+    : s.players.map(p => ({ side: null, ids: [p.id], name: p.name, wickets: wicketsRun(p), home: p.finished ? 1 : 0 }));
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => b.r.wickets - a.r.wickets || a.i - b.i).map(x => x.r);
 }
 export const target = (s, id = s.turn) => SEQ[s.players[id].next] || null;
 /** "Wicket 3", "Turning stake", "Finishing stake". */
@@ -32,7 +45,7 @@ export const wicketsRun = p => SEQ.slice(0, p.next).filter(t => t.type === 'wick
  */
 export function resolveStroke(s, events) {
   if (s.phase !== 'stroke') throw new Error('not waiting for a stroke');
-  const me = s.turn, out = { wickets: 0, stake: null, roquet: null, others: [], finished: [], turnOver: false, earned: 0 };
+  const me = s.turn, out = { wickets: 0, stake: null, roquet: null, others: [], finished: [], outOfPlay: [], turnOver: false, earned: 0 };
   // In a croquet stroke the two balls start in contact, so touching that ball again is not a new roquet.
   const croqueted = s.croquetShot ? s.croquetBall : null;
   s.strokesPlayed += 1; s.croquetShot = false; s.croquetBall = null;
@@ -43,18 +56,28 @@ export function resolveStroke(s, events) {
       if (!ok) continue;
       if (q.id === me && out.roquet !== null) continue;   // after a roquet the striker's ball is in hand: nothing it does later in the stroke counts
       q.next += 1;
-      if (q.next >= SEQ.length) { q.finished = true; out.finished.push(q.id); if (s.winner === null) s.winner = q.id; }
+      if (q.next >= SEQ.length) {
+        q.finished = true; out.finished.push(q.id);
+        if (!s.doubles) { if (s.winner === null) s.winner = q.id; }
+        else if (s.winner === null) {
+          const side = sideOf(s, q.id);
+          if (SIDES[side].every(i => s.players[i].finished)) { s.winSide = side; s.winner = q.id; }
+          else out.outOfPlay.push(q.id);
+        }
+      }
       if (q.id === me) {
         if (e.type === 'gate') { out.wickets += 1; s.dead = []; }      // running the wicket clears deadness on every ball
         else out.stake = t.post;
       } else out.others.push(q.id);
     } else if (e.type === 'hit') {
+      if (s.players[me].finished) continue;   // the striker's ball is home and gone: it can't roquet
       const other = e.a === me ? e.b : e.b === me ? e.a : null;
       if (other === null || other === croqueted || out.roquet !== null || s.dead.includes(other) || s.players[other].finished) continue;
       out.roquet = other; s.dead.push(other);
     }
   }
-  if (s.winner !== null) { s.phase = 'over'; out.turnOver = true; return out; }
+  if (s.winner !== null) { s.phase = 'over'; out.turnOver = true; out.outOfPlay = []; return out; }
+  if (s.players[me].finished) { endTurn(s); out.turnOver = true; return out; }   // doubles: striker's ball is home first, turn ends at once
   out.earned = out.roquet !== null ? 2 : Math.min(2, out.wickets + (out.stake === 'turn' ? 1 : 0));
   s.strokes -= 1;
   if (out.earned > 0) s.strokes = out.earned;
@@ -75,6 +98,7 @@ export function chooseCroquet(s, option) {
 export function endTurn(s) {
   let k = s.turn;
   for (let i = 0; i < s.players.length; i++) { k = (k + 1) % s.players.length; if (!s.players[k].finished) break; }
+  if (k <= s.turn) s.round = (s.round ?? 1) + 1;   // the order wrapped
   s.turn = k; s.strokes = 1; s.dead = []; s.phase = 'stroke'; s.pending = null; s.croquetShot = false; s.croquetBall = null; s.turns += 1;
   return s;
 }
