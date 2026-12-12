@@ -5,25 +5,16 @@ import { THREE, mat, mesh, grassTexture } from '../../lib/stage.js';
 import { Figure } from '../../lib/figure.js';
 import { ftIn, mph } from '../../lib/units.js';
 import { netGateRuns } from '../common/world.js';
-import { AimLine, ballMesh, stand, malletMesh, aimMallet, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
+import { AimLine, ballMesh, malletMesh, V3, clamp, lerp, ease, heading, headingOf, Clock, label } from '../common/kit.js';
 import * as rules from './rules.js';
 import { LAWN, R, MASS, WICKET, WICKETS, STAKES, STAKE_R, SEQ, START, COLORS, MALLET_HEAD, heightOn, makeWorld as makeCourseWorld, speedFor, reach as courseReach, inBounds, outOfBounds } from './course.js';
 import * as backYard from './scene.js';
 import * as turfYard from './scene-turf.js';
 import { cleanCourt, courtOf } from '../common/courts.js';
 
-// the stroke: a centre-stance pendulum. The mallet swings about a point just above the hands.
-const ZB = 0.3, PY = 1.08, RT = PY - R, HEAD_HALF = 0.115, ZC = ZB - R - HEAD_HALF, TOP_DEG = 38, REACH = 0.82;
+// the stroke: how the striker stands and swings (stance.js). Brad swings between his legs; everyone else putts side-on.
+import { topDeg, poseStriker } from './stance.js';
 const rad = d => d * Math.PI / 180;
-const topDeg = f => -TOP_DEG * Math.pow(clamp(f, 0, 1), 0.8);
-const tipLocal = th => [0, Math.max(R * 0.8, PY - RT * Math.cos(rad(th))), ZC + RT * Math.sin(rad(th))];
-const onShaft = (th, d) => [0, PY - (RT - d) * Math.cos(rad(th)), ZC + (RT - d) * Math.sin(rad(th))];
-function joints(th, amp) {
-  const s = th / TOP_DEG, lift = Math.max(0, s) * amp * 5;
-  return { pelvis: [32, 0, 0], spine: [11 - lift * 0.5, 0, 0], chest: [11 - lift * 0.5, 0, 0], neck: [-8, 0, 0], head: [lift, 0, 0],
-    shoulderL: [20, -4, -35], elbowL: [98, 0, 0], wristL: [0, 0, 0], shoulderR: [16, -4, -35], elbowR: [90, 0, 0], wristR: [0, 0, 0],
-    hipL: [50, 6, 6], hipR: [50, 6, 6], kneeL: [40, 0, 0], kneeR: [40, 0, 0], ankleL: [8, 0, 0], ankleR: [8, 0, 0] };
-}
 
 /**
  * net: null to play on this device, or { mine: [seat, ...], send(event) } when the other players are on their own phones.
@@ -128,11 +119,8 @@ export function createCroquet({ stage, hud, players, onExit, net = null, court: 
   const glide = (c, dur = 0.8) => stage.goTo({ pos: c.pos.toArray(), target: c.tgt.toArray() }, { dur });
 
   // ---- the striker: stands where the ball lay when the stroke was set up, and stays there ----
-  function pose(th, a) {
-    const f = figs[s.turn], u = heading(a), ox = stance.x - u.x * ZB, oz = stance.z - u.z * ZB, g = hAt(ox, oz);
-    const W = stand(f, { x: ox, z: oz, ground: g, yaw: a, pelvis: [0, 0.83, -0.25], joints: joints(th, clamp(pull, 0.3, 1)),
-      feet: { L: [0.21, 0, 0], R: [-0.21, 0, 0] }, hands: { L: [0.012, ...onShaft(th, REACH).slice(1)], R: [-0.012, ...onShaft(th, REACH - 0.11).slice(1)] } });
-    aimMallet(mallet, W(tipLocal(th)), W([0, PY, ZC]), V3(Math.cos(rad(a)), 0, -Math.sin(rad(a))));
+  function pose(th, a) {   // the striker's own look sets the stance, so a friend's stroke replayed here shows their stance
+    poseStriker(figs[s.turn], mallet, { x: stance.x, z: stance.z, aim: a, th, amp: pull, h: hAt });
   }
   function showStriker(on = true) { figs.forEach((f, i) => { f.root.visible = on && i === s.turn; f.setGrip('L', 0.9); f.setGrip('R', 0.9); }); mallet.visible = on; }
   /** While aiming, the striker is drawn see-through so the ball, the line and the wicket stay in view. */
