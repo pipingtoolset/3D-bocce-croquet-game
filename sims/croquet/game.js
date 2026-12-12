@@ -234,7 +234,8 @@ export function createCroquet({ stage, hud, players, onExit, net = null, court: 
       g.setLineDash([]); g.lineWidth = 2; g.beginPath(); g.arc(tx, ty, 7, 0, 7); g.stroke();
     }
     g.setLineDash([]);
-    const fr = Math.max(13, Math.min(19, k * 0.6)), lift = fr * 2.2, pad = 3, font = '700 12px Archivo, sans-serif'; g.font = font;
+    // pins and tags grow with the lawn, so a desktop-sized map does not carry phone-sized faces
+    const fr = Math.max(13, Math.min(26, k * 0.6)), lift = fr * 2.2, pad = 3, font = `700 ${Math.round(Math.max(12, fr * 0.62))}px Archivo, sans-serif`; g.font = font;
     const pins = world.balls.filter(o => s.players[o.id]).map(o => {
       const p = s.players[o.id], [bx, by] = at(o.x, o.z), tag = `${p.name} · ${p.finished ? 'Home' : rules.targetName(s, o.id)}`, tw = g.measureText(tag).width + 14;
       const hx = clamp(bx, x0 + fr + 3, x0 + w - fr - 3), right = hx + fr + 6 + tw < x0 + w - 2;
@@ -263,10 +264,10 @@ export function createCroquet({ stage, hud, players, onExit, net = null, court: 
       if (dark(id)) { g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.stroke(); }
       drawFace(g, players[id].look, q.p.name, q.hx, q.hy, fr, '#2f7a35');
       // the tag: name and next target; the player who plays next is outlined in gold
-      const tx = q.right ? q.hx + fr + 6 : q.hx - fr - 6 - q.tw, ty = q.hy - 11;
-      g.fillStyle = 'rgba(16,14,13,.88)'; g.beginPath(); if (g.roundRect) g.roundRect(tx, ty, q.tw, 22, 6); else g.rect(tx, ty, q.tw, 22); g.fill();
+      const th = Math.round(fr * 1.16), tx = q.right ? q.hx + fr + 6 : q.hx - fr - 6 - q.tw, ty = q.hy - th / 2;
+      g.fillStyle = 'rgba(16,14,13,.88)'; g.beginPath(); if (g.roundRect) g.roundRect(tx, ty, q.tw, th, 6); else g.rect(tx, ty, q.tw, th); g.fill();
       g.strokeStyle = next ? '#e9c46a' : ring; g.lineWidth = next ? 2 : 1.5; g.stroke();
-      g.fillStyle = '#ffffff'; g.font = font; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(q.tag, tx + 7, ty + 11.5);
+      g.fillStyle = '#ffffff'; g.font = font; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(q.tag, tx + 7, ty + th / 2 + 0.5);
     }
   }
   function actions() {

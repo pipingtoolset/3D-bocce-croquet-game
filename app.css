@@ -183,7 +183,11 @@ h1,h2,h3,p{margin:0}
 .sum-map{width:min(100%,520px);height:100%;max-height:min(100%,900px)}
 .sum-map .sum-rows.sum-rows-2{grid-template-columns:1fr 1fr}   /* three or four players: two to a line */
 .sum-map .sum-title{font-size:clamp(19px,5.4vw,28px)}
-@media (min-width:760px) and (min-height:600px){.summary{padding-top:calc(4vh + var(--safe-t))}.summary.sum-centre{padding-top:calc(10px + var(--safe-t))}.sum-card{max-height:78%;scrollbar-width:thin}.sum-map,.sum-sticky{max-height:min(100%,900px)}}
+@media (min-width:760px) and (min-height:600px){.summary{padding-top:calc(4vh + var(--safe-t))}.summary.sum-centre{padding-top:calc(10px + var(--safe-t))}.sum-card{max-height:78%;scrollbar-width:thin}.sum-map,.sum-sticky{max-height:min(100%,900px)}
+  /* desktop: the round map gets a wide card, so the lawn lies on its side and fills it */
+  .sum-map{width:min(100%,1180px);max-height:min(100%,940px);padding:20px 22px 16px}
+  .sum-map .sum-plan{min-height:min(52vh,560px)}
+  .sum-map .sum-rows,.sum-map .sum-rows.sum-rows-2{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}}
 /* a phone on its side: the picture on the left, the words on the right */
 @media (max-height:500px) and (orientation:landscape){
   .summary{padding-top:calc(8px + var(--safe-t));padding-bottom:calc(8px + var(--safe-b))}
