@@ -178,7 +178,7 @@ export function createCroquet({ stage, hud, players, onExit, net = null, court: 
     const top = cy + cr + 24, pad = 7;
     if (h < top + 90) return;   // too short for the plan (a phone on its side): the compass alone
     const k = Math.min((w - pad * 2) / (LAWN.half * 2), (h - top - pad) / LAWN.len), X = x => w / 2 - x * k, Z = z => top + (LAWN.len - z) * k;
-    g.fillStyle = '#2f7a35'; g.fillRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
+    g.fillStyle = turf ? '#2a9a3a' : '#2f7a35'; g.fillRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
     g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1; g.strokeRect(X(LAWN.half), Z(LAWN.len), LAWN.half * 2 * k, LAWN.len * k);
     // each wicket carries the number of this player's next visit to it; the one to run now is ringed
     const me = P(), visit = {};

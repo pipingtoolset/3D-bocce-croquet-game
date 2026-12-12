@@ -2,6 +2,7 @@
 // which takes a tiny store adapter so tests can run it in memory.
 import { webcrypto as crypto } from 'node:crypto';   // not a global on every Node runtime Netlify may pick
 import { getStore } from '@netlify/blobs';
+import { cleanCourt } from '../../sims/common/courts.js';   // the courts each game can be played on (bundled in)
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TTL_MS = 24 * 60 * 60 * 1000;
@@ -49,6 +50,7 @@ function publicRoom(r) {
   return {
     code: r.code,
     game: r.game,
+    court: cleanCourt(r.game, r.court),
     seats: r.seats,
     started: r.started,
     createdAt: r.createdAt,
@@ -103,6 +105,7 @@ async function createRoom(body, store, now) {
     const room = {
       code,
       game,
+      court: cleanCourt(game, body.court),   // an unknown or missing court (an older phone) gets the game's first court
       seats,
       started: false,
       createdAt: now,

@@ -7,6 +7,7 @@ import { api, RoomSession, saveSeat, loadSeat, clearSeat, inviteLink } from './l
 import { createBocce, TEAMS } from './sims/bocce/game.js';
 import { createCroquet } from './sims/croquet/game.js';
 import { COLORS } from './sims/croquet/course.js';
+import { COURTS, cleanCourt, courtOf } from './sims/common/courts.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -30,6 +31,8 @@ const setup = {
   count: { bocce: 2, croquet: 2, ...(saved.count && typeof saved.count === 'object' ? saved.count : {}) },
   players: DEFAULT_NAMES.map((name, i) => { const p = Array.isArray(saved.players) ? saved.players[i] : null; return { name: cleanName(p && p.name, ''), look: cleanLook(p && p.look, i) }; }),
   sharing: saved.sharing === true,
+  // the court picked for each game (the first court of each until the player picks another)
+  court: Object.fromEntries(Object.keys(GAMES).map(id => [id, cleanCourt(id, saved.court && saved.court[id])])),
 };
 for (const id of Object.keys(GAMES)) if (!GAMES[id].local.includes(setup.count[id])) setup.count[id] = 2;
 const save = () => store.set('sf.setup', setup);
@@ -64,6 +67,18 @@ function nameInput(p, label, placeholder) {
   return name;
 }
 const creditsLine = () => `Created by ${CREDITS.author}. Contributors: ${CREDITS.contributors.join(', ')}.`;
+/** The courts of a game, as cards: the name, the surface and its pace, and a line on how it plays. */
+function courtPicker(game) {
+  const box = el('div', 'courts'); box.setAttribute('role', 'radiogroup'); box.setAttribute('aria-label', `Choose a ${GAMES[game].name.toLowerCase()} court`);
+  for (const c of COURTS[game]) {
+    const b = radio(btn('court', null, () => { setup.court[game] = c.id; save(); renderHome(); }), c.id === setup.court[game]);
+    b.dataset.court = `${game}-${c.id}`;
+    const head = el('span', 'court-head'); head.append(el('b', null, c.name), el('span', `pace pace-${c.pace.toLowerCase()}`, c.pace));
+    b.append(el('i', 'court-swatch'), head, el('span', 'court-surface', c.surface), el('span', 'court-blurb', c.blurb));
+    box.append(b);
+  }
+  return box;
+}
 const radio = (b, on) => { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(on)); return b; };
 
 function renderHome() {
@@ -92,6 +107,7 @@ function renderHome() {
         b.append(el('b', null, GAMES[id].name), el('span', null, GAMES[id].blurb)); grid.append(b);
       }
       gs.append(grid);
+      gs.append(courtPicker(setup.game));
       if (setup.game === 'bocce') {
         const seg = el('div', 'seg'); seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', 'Teams');
         for (const n of [2, 4]) seg.append(radio(btn(null, n === 2 ? '1 v 1, two phones' : '2 v 2, four phones', () => { setup.bocceSize = n; save(); renderHome(); }), n === setup.bocceSize));
@@ -131,7 +147,7 @@ const WHY = { 'no-room': 'That room has closed or the code is wrong.', full: 'Th
 const sayWhy = err => WHY[err && err.code] || 'That did not work. Try again in a moment.';
 async function createRoom() {
   if (busy) return; busy = true; notice = ''; renderHome();
-  try { const seats = setup.game === 'bocce' ? setup.bocceSize : 4; const r = await api.create({ game: setup.game, seats, ...me() }); busy = false; enterRoom(r); }
+  try { const seats = setup.game === 'bocce' ? setup.bocceSize : 4; const r = await api.create({ game: setup.game, court: setup.court[setup.game], seats, ...me() }); busy = false; enterRoom(r); }
   catch (err) { notice = sayWhy(err); }
   busy = false; if (!game) renderHome();
 }
@@ -176,6 +192,7 @@ function renderLobby() {
   keepPlace(() => {
     const top = el('section', 'lobby');
     top.append(el('h1', null, `${g.name} room`));
+    const ct = courtOf(room.game, room.court); top.append(el('p', 'muted court-line', `${ct.name} · ${ct.surface} · ${ct.pace.toLowerCase()}`));
     const c = el('p', 'code', code); c.setAttribute('aria-label', `Room code ${code.split('').join(' ')}`); top.append(c);
     top.append(el('p', 'lede', seat === 0 ? 'Text this link to the people you want to play. They tap it, pick a player and they are in.' : `You are in. ${hostName} starts the match.`));
     const link = inviteLink(code);
@@ -317,6 +334,7 @@ function openDrawer(kind) {
   for (const b of document.querySelectorAll('[data-drawer]')) b.setAttribute('aria-selected', String(b.dataset.drawer === kind));
   if (kind === 'how') {
     const ol = el('ol', 'how'); for (const [a, b] of data.howTo) { const li = el('li'); li.append(el('b', null, a + ' '), b); ol.append(li); } ui.drawerBody.append(ol);
+    if (game && game.court) { const ct = courtOf(game.id, game.court); ui.drawerBody.append(el('p', 'muted', `Court: ${ct.name}, ${ct.surface.toLowerCase()} (${ct.pace.toLowerCase()}).`)); }
     if (online) ui.drawerBody.append(el('p', 'muted', `Room ${online.code}. Everyone takes their turn on their own phone, and you see each one as it was played.`));
     ui.drawerBody.append(el('p', 'credits', creditsLine()));
   }
@@ -342,23 +360,23 @@ const exit = () => (online ? leaveRoom() : quit());
 $('#btn-quit').onclick = () => { if (leaving()) exit(); };
 
 // ---------------------------------------------------------------- start and stop a match
-function begin(kind, players, net) {
+function begin(kind, players, net, court) {
   home.hidden = true; play.hidden = false; document.documentElement.classList.add('playing'); window.scrollTo(0, 0);
   if (!stage) stage = new Stage(host, { onDemand: true, label: '3D view of the game. Drag on it to aim and to play a stroke.' });
   stage.show(); stage.resize();
   data.log = []; data.stats = []; hud.banner(null); hud.map(null); closeDrawer(); ui.toast.hidden = true;
-  const o = { stage, hud, players, net, onExit: exit };
+  const o = { stage, hud, players, net, onExit: exit, court: cleanCourt(kind, court) };
   game = kind === 'bocce' ? createBocce({ ...o, mode: players.length >= 4 ? 4 : 2 }) : createCroquet(o);
   window.__game = game; window.__stage = stage;   // test hooks
   if (location.hash !== '#play') history.pushState(null, '', '#play');
 }
 function startLocal() {
   const n = setup.count[setup.game];
-  begin(setup.game, setup.players.slice(0, n).map((p, i) => ({ name: cleanName(p.name, DEFAULT_NAMES[i]), look: p.look })), null);
+  begin(setup.game, setup.players.slice(0, n).map((p, i) => ({ name: cleanName(p.name, DEFAULT_NAMES[i]), look: p.look })), null, setup.court[setup.game]);
 }
 function startOnline() {
   const { room, seat } = online, players = room.players.slice().sort((a, b) => a.seat - b.seat).map((p, i) => ({ name: cleanName(p.name, DEFAULT_NAMES[i]), look: cleanLook(p.look, i) }));
-  begin(room.game, players, { mine: [seat], send: sendMove });
+  begin(room.game, players, { mine: [seat], send: sendMove }, room.court);
   if (pending.length) game.remote(pending.splice(0));
 }
 function quit() {

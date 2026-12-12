@@ -231,3 +231,17 @@ test('events: only known moves, by is the sender, a repeat is answered not store
   await call(s, post({ op: 'leave', code: c2.body.code, token: c2.body.token }), T + 1);
   assert.equal((await call(s, get(`code=${c2.body.code}&since=0`), T + 2)).status, 404);
 });
+
+test('a room keeps the court it was made for; an unknown or missing court gets the game\'s first court', async () => {
+  const s = memStore();
+  const turf = await call(s, post({ op: 'create', game: 'bocce', court: 'turf', seats: 2, name: 'Ann' }));
+  assert.equal(turf.body.room.court, 'turf');
+  const j = await call(s, post({ op: 'join', code: turf.body.code, name: 'Bob' }));
+  assert.equal(j.body.room.court, 'turf');
+  const st = await call(s, post({ op: 'start', code: turf.body.code, token: turf.body.token }));
+  assert.equal(st.body.room.court, 'turf');
+  assert.equal((await call(s, post({ op: 'create', game: 'croquet', court: 'turf', seats: 3 }))).body.room.court, 'turf');
+  assert.equal((await call(s, post({ op: 'create', game: 'croquet', seats: 3 }))).body.room.court, 'yard');            // an older phone
+  assert.equal((await call(s, post({ op: 'create', game: 'bocce', court: 'yard', seats: 2 }))).body.room.court, 'shell');  // croquet's court is not a bocce court
+  assert.equal((await call(s, post({ op: 'create', game: 'croquet', court: '<b>', seats: 2 }))).body.room.court, 'yard');
+});

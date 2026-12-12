@@ -26,6 +26,22 @@ h1,h2,h3,p{margin:0}
 .game b{font:800 20px/1.1 var(--font)}
 .game span{font-size:13px;color:var(--muted);line-height:1.35}
 .game[aria-checked="true"]{border-color:var(--action);background:#33201c}
+.courts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.court{display:grid;gap:4px;align-content:start;padding:0 0 12px;text-align:left;background:var(--surface);border:2px solid var(--line);overflow:hidden}
+.court>span{padding:0 12px}
+.court-swatch{display:block;height:46px;margin-bottom:6px;background:#3a5f2c}
+.court-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.court-head b{font:800 16px/1.15 var(--font)}
+.pace{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;padding:2px 6px;border:1px solid currentColor}
+.pace-fast{color:#7fd3ff}.pace-slow{color:#e7c98f}
+.court-surface{font-size:12px;font-weight:700;color:var(--text)}
+.court-blurb{font-size:12px;color:var(--muted);line-height:1.35}
+.court[aria-checked="true"]{border-color:var(--action);background:#33201c}
+[data-court="bocce-shell"] .court-swatch{background:linear-gradient(180deg,#f3b779 0%,#d9a46a 38%,#c9ae86 40%,#d8c4a1 100%)}
+[data-court="croquet-yard"] .court-swatch{background:linear-gradient(180deg,#9cc3e6 0%,#cfe0ee 36%,#4c7a34 38%,#2f5d23 100%)}
+[data-court$="-turf"] .court-swatch{background:radial-gradient(circle at 18% 22%,#ffd08a 0 2px,transparent 3px),radial-gradient(circle at 44% 16%,#ffd08a 0 2px,transparent 3px),radial-gradient(circle at 70% 24%,#ffd08a 0 2px,transparent 3px),radial-gradient(circle at 90% 14%,#ffd08a 0 2px,transparent 3px),linear-gradient(180deg,#0e1a33 0%,#1d2c4f 40%,#b9b7ae 42%,#b9b7ae 50%,#2f9b3c 52%,#27862f 100%)}
+.court-line{margin-top:-4px}
+@media (max-width:420px){.courts{grid-template-columns:1fr}}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .seg button{min-height:44px;padding:0 16px;background:var(--surface);border:2px solid var(--line);font-weight:700}
 .seg button[aria-checked="true"]{border-color:var(--action);background:var(--action);color:var(--on-action)}
